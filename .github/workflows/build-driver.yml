@@ -1,0 +1,46 @@
+name: build-driver
+on:
+  workflow_dispatch:
+    inputs:
+      project:
+        description: driver folder under driver/
+        default: v3dprobe
+  push:
+    paths: ['driver/**', '.github/workflows/build-driver.yml']
+
+jobs:
+  build:
+    runs-on: windows-2022
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+      - name: Build ARM64
+        shell: pwsh
+        run: |
+          $p = '${{ inputs.project }}'; if (-not $p) { $p = 'v3dprobe' }
+          msbuild "driver\$p\$p.vcxproj" /p:Configuration=Release /p:Platform=ARM64 /p:SignMode=Off /m /v:m
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force pkg | Out-Null
+          Get-ChildItem "driver\$p" -Recurse -Include "$p.sys","$p.inf" | ? { $_.FullName -match 'ARM64' -or $_.Extension -eq '.inf' } | Copy-Item -Destination pkg -Force
+          Get-ChildItem pkg
+      - name: Catalog + test-sign
+        shell: pwsh
+        run: |
+          $p = '${{ inputs.project }}'; if (-not $p) { $p = 'v3dprobe' }
+          $wdk = (Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\10.*\x86\inf2cat.exe' | Sort-Object FullName | Select -Last 1)
+          $bin = Split-Path $wdk.FullName
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=rpi400-gpu-test' -CertStoreLocation Cert:\CurrentUser\My
+          Export-Certificate -Cert $cert -FilePath pkg\test.cer | Out-Null
+          & "$bin\inf2cat.exe" /driver:pkg /os:10_NI_ARM64 /uselocaltime
+          $signtool = Join-Path (Split-Path $bin) 'x64\signtool.exe'
+          & $signtool sign /sha1 $cert.Thumbprint /fd SHA256 "pkg\$p.cat"
+          & $signtool sign /sha1 $cert.Thumbprint /fd SHA256 "pkg\$p.sys"
+      - name: Publish release gpu-latest
+        shell: pwsh
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          Compress-Archive pkg\* pkg.zip -Force
+          gh release delete gpu-latest --yes --cleanup-tag 2>$null
+          gh release create gpu-latest pkg.zip --title gpu-latest --notes "build ${{ github.sha }}"
