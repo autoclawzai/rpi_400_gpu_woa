@@ -2,3 +2,4 @@
 - 2026-12-02 Phase 0: repo layout, guard script, baseline.ps1 run on Pi (read-only), GPU0 ACPI resources decoded (docs/00-baseline.md).
 - 2026-12-02 Phase 1A: driver/v3dprobe (logs resources only) + CI workflow + install-test.ps1.
 - 2026-12-02 Phase 1A done on the Pi: v3dprobe bound to BCM2850, resources logged (see docs/00-baseline.md). CI gpu-latest works.
+- 2026-12-02 Phase 1B: V3D clock+firmware power domain on via RPIQ, but hub IDENT regs read 0xdeadbeef (ASB/PM sequence missing) -> phase 1C. See docs/02-phase1b.md.
