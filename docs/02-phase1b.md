@@ -20,3 +20,16 @@ Linux `bcm2835-power` also programs the V3D async bridge (ASB, PM block at 0xfe1
 2. Add stage 3 to `v3dprobe`: map PM and ASB, run that sequence, re-read IDENT0 (expect 0x02443356).
 3. Same safety: guard task armed, Ethernet untouched, no reboot.
 Also check the second candidate: the hub window may need the 0x4000 length used by Linux (here ACPI gives 0x1000).
+
+## Phase 1C result (stage 3/4/5, same day)
+- Stage 3: PM block + ASB mapped (0xfe100000 / 0xfe00a000). ASB_AXI_BRDG_ID = 0x62726467 ("brdg"), so the addresses are right.
+  PM_GRAFX 0x1000 -> V3DRSTN (bit 6) set -> 0x1040. ASB master and slave bridges enabled, ACK cleared (m=1 s=1).
+- Stage 4: hub[0..0x3c] and core0 (0xfec04000)[0..0xc] are all `0xdeadbeef`.
+- Stage 5 control: HVS block at 0xfe400000 reads real values (`9a0dddff 00002000 64647276 01bf0000`), so the bus and mapping work. Only V3D is gated.
+- No hang, no crash, no reboot, Ethernet up throughout. Guard confirmed.
+
+## Open hypotheses (ordered)
+1. The firmware domain id for V3D differs from the Linux `raspberrypi-power.h` assumption, or the firmware only exposes V3D after a different tag (check the other domain ids and their state with GET_DOMAIN_STATE).
+2. Missing PM_GRAFX bits (PM_ISPOW/PM_POWUP/PM_ISFUNC ramp from `bcm2835_power_power_on` for the GRAFX domain), so the V3D power island itself is off.
+3. UEFI/firmware config (pftf RPi4 / config.txt) leaves V3D gated; compare with how Linux on the same SD stack boots (`vcgencmd`-equivalent state: GET_CLOCK_STATE after Linux boot).
+Next experiment: stage 6 = dump domain states 0..13, PM_GRAFX/PM_IMAGE/PM_PROC, then try the generic GRAFX power-on ramp.
