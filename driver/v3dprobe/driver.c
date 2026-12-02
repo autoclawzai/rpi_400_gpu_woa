@@ -5,6 +5,7 @@
  *   0 = log translated resources + READ-ONLY firmware queries (V3D clock state/rate) via RPIQ mailbox
  *   1 = stage 0 + if the V3D clock is off, set rate (default 500 MHz) and turn it on, re-query
  *   2 = stage 1 + map hub registers (MEM0) and read V3D_HUB_IDENT0..3 - only if clock is on, rate > 0
+ *   3 = stage 2 + V3D PM reset release and ASB bridge enable (only if ASB id reads 'brdg') before the read
  * Results: "ResLog" (REG_SZ) in Device Parameters, also KdPrint.
  * The hub registers are never touched below stage 2, and only when the firmware reports clock on.
  */
@@ -40,6 +41,19 @@ typedef struct _MBX3 {          /* set-rate: id, rate, skip-turbo */
 } MBX3;
 #pragma pack(pop)
 
+/* BCM2711 PM block + V3D async bridge (from Linux bcm2835-power.c); ARM-view addresses */
+#define PM_BASE_PA   0xfe100000ULL
+#define PM_LEN       0x114
+#define ASB_BASE_PA  0xfe00a000ULL
+#define ASB_LEN      0x24
+#define PM_PASSWORD  0x5a000000UL
+#define PM_GRAFX     0x10c
+#define PM_V3DRSTN   (1UL << 6)
+#define ASB_V3D_S_CTRL 0x08
+#define ASB_V3D_M_CTRL 0x0c
+#define ASB_AXI_BRDG_ID 0x20
+#define ASB_REQ_STOP 1UL
+#define ASB_ACK      2UL
 #define V3D_HUB_IDENT0 0x08
 #define V3D_HUB_IDENT1 0x0c
 #define V3D_HUB_IDENT2 0x10
@@ -99,6 +113,51 @@ static NTSTATUS SetRate(FILE_OBJECT *fo, ULONG id, ULONG hz, ULONG *out)
         if (m.RequestResponse != 0x80000000) st = STATUS_UNSUCCESSFUL; else *out = m.B;
     }
     return st;
+}
+
+static BOOLEAN AsbEnable(PUCHAR asb, ULONG reg)
+{
+    ULONG i, v = READ_REGISTER_ULONG((PULONG)(asb + reg));
+    WRITE_REGISTER_ULONG((PULONG)(asb + reg), PM_PASSWORD | (v & ~ASB_REQ_STOP));
+    for (i = 0; i < 200; i++) {
+        if (!(READ_REGISTER_ULONG((PULONG)(asb + reg)) & ASB_ACK)) return TRUE;
+        KeStallExecutionProcessor(1);
+    }
+    return FALSE;
+}
+
+/* returns TRUE if the bridge sequence ran; logs everything */
+static BOOLEAN V3dAsbPowerOn(PWCHAR log)
+{
+    PHYSICAL_ADDRESS pm = {0}, ab = {0};
+    PUCHAR vpm, vasb; BOOLEAN ok = FALSE;
+    pm.QuadPart = PM_BASE_PA; ab.QuadPart = ASB_BASE_PA;
+    vpm = (PUCHAR)MmMapIoSpaceEx(pm, PM_LEN, PAGE_READWRITE | PAGE_NOCACHE);
+    vasb = (PUCHAR)MmMapIoSpaceEx(ab, ASB_LEN, PAGE_READWRITE | PAGE_NOCACHE);
+    if (vpm && vasb) {
+        ULONG id = READ_REGISTER_ULONG((PULONG)(vasb + ASB_AXI_BRDG_ID));
+        ULONG g0 = READ_REGISTER_ULONG((PULONG)(vpm + PM_GRAFX));
+        Append(log, L"asb_id=0x%08lx pm_grafx=0x%08lx; ", id, g0);
+        if (id == 0x62726467) { /* "brdg" sanity check, else do not touch anything */
+            ULONG g1;
+            KeStallExecutionProcessor(1);
+            WRITE_REGISTER_ULONG((PULONG)(vpm + PM_GRAFX), PM_PASSWORD | (g0 | PM_V3DRSTN));
+            g1 = READ_REGISTER_ULONG((PULONG)(vpm + PM_GRAFX));
+            {
+                BOOLEAN m = AsbEnable(vasb, ASB_V3D_M_CTRL);
+                BOOLEAN sl = AsbEnable(vasb, ASB_V3D_S_CTRL);
+                Append(log, L"pm_grafx_after=0x%08lx asb m=%d s=%d; ", g1, m, sl);
+                ok = m && sl;
+            }
+        } else {
+            Append(log, L"asb id mismatch, skipped; ");
+        }
+    } else {
+        Append(log, L"PM/ASB map FAILED; ");
+    }
+    if (vpm) MmUnmapIoSpace(vpm, PM_LEN);
+    if (vasb) MmUnmapIoSpace(vasb, ASB_LEN);
+    return ok;
 }
 
 static FILE_OBJECT *OpenRpiq(void)
@@ -191,6 +250,10 @@ NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESLIST Tra
             Query(fo, log, L"q1", &state, &rate);
         }
         if (stage >= 2) {
+            if (stage >= 3 && (state & 1) && rate > 0) {
+                BOOLEAN r = V3dAsbPowerOn(log);
+                Append(log, L"asb_on=%d; ", r);
+            }
             if ((state & 1) && rate > 0 && hub.QuadPart && hubLen >= 0x20) {
                 PUCHAR va = (PUCHAR)MmMapIoSpaceEx(hub, hubLen, PAGE_READWRITE | PAGE_NOCACHE);
                 if (va) {
