@@ -269,6 +269,17 @@ NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESLIST Tra
                         Append(log, L"; ");
                     }
                     MmUnmapIoSpace(va, hubLen);
+                    if (stage >= 5) {
+                        PHYSICAL_ADDRESS h0; PUCHAR vh;
+                        h0.QuadPart = 0xfe400000ULL;
+                        vh = (PUCHAR)MmMapIoSpaceEx(h0, 0x100, PAGE_READWRITE | PAGE_NOCACHE);
+                        if (vh) {
+                            Append(log, L"hvs_ctrl[0..0xc]=%08lx %08lx %08lx %08lx; ",
+                                READ_REGISTER_ULONG((PULONG)(vh + 0)), READ_REGISTER_ULONG((PULONG)(vh + 4)),
+                                READ_REGISTER_ULONG((PULONG)(vh + 8)), READ_REGISTER_ULONG((PULONG)(vh + 12)));
+                            MmUnmapIoSpace(vh, 0x100);
+                        }
+                    }
                     if (stage >= 4) {
                         PHYSICAL_ADDRESS c0; PUCHAR vc;
                         c0.QuadPart = 0xfec04000ULL;
