@@ -28,7 +28,7 @@
 #define CLOCK_ID_V3D        5
 #define TAG_GET_DOMAIN_STATE 0x00030030
 #define TAG_SET_DOMAIN_STATE 0x00038030
-#define DOMAIN_V3D          1   /* raspberrypi-power.h RPI_POWER_DOMAIN_V3D */
+#define DOMAIN_V3D          2   /* firmware index = DT binding index + 1 (raspberrypi-power.c); DT V3D=1 */
 
 #pragma pack(push, 1)
 typedef struct _MBX2 {          /* tags with two value words */
@@ -237,6 +237,15 @@ NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESLIST Tra
         {
             ULONG dom = 0xff; NTSTATUS d0 = Mbx2(fo, TAG_GET_DOMAIN_STATE, DOMAIN_V3D, 0, &dom);
             Append(log, L"dom0[v3d state=0x%lx(%x)]; ", dom, d0);
+            {
+                ULONG di, ds;
+                Append(log, L"domains(fw idx):");
+                for (di = 1; di <= 14; di++) {
+                    ds = 0xfe; Mbx2(fo, TAG_GET_DOMAIN_STATE, di, 0xfe, &ds);
+                    Append(log, L" %lu=%lx", di, ds);
+                }
+                Append(log, L"; ");
+            }
             if (stage >= 1 && !(dom & 1)) {
                 NTSTATUS d1 = Mbx2(fo, TAG_SET_DOMAIN_STATE, DOMAIN_V3D, 1, &dom);
                 NTSTATUS d2 = Mbx2(fo, TAG_GET_DOMAIN_STATE, DOMAIN_V3D, 0, &dom);
