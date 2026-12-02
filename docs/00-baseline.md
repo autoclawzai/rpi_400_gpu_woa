@@ -29,3 +29,20 @@ Linux `bcm2711.dtsi` has V3D at bus address 0x7ec00000 (ARM view 0xfec00000) for
 
 ## Raw files on the Pi
 `C:\ProgramData\pcmcp\gpu\baseline.txt` and `...\acpi\*.bin` (DSDT.bin and others).
+
+## Phase 1A result (2026-12-02) - v3dprobe bound to BCM2850, status OK
+Translated resources received by the driver (ARM view addresses):
+
+| # | Resource | Value |
+|---|----------|-------|
+| 0 | MEM | 0xfec00000 len 0x1000 (V3D hub, matches Linux 0x7ec00000 bus address) |
+| 1 | IRQ | vector 2048, level 8 |
+| 2 | MEM | 0xfe400000 len 0x6000 |
+| 3 | MEM | 0xfe807000 len 0x100 |
+| 4 | IRQ | vector 2817, level 11 |
+| 5 | MEM | 0xfe902000 len 0x600 |
+| 6 | MEM | 0xfe808000 len 0x100 |
+| 7,8 | Serial bus (I2C) connections | |
+
+No register was read or written. Ethernet stayed up, no reboot. Guard state confirmed ok.
+Next (phase 1B): map MEM0 only after the V3D power domain and clock are on through the RPIQ mailbox, then read IDENT0..3.
