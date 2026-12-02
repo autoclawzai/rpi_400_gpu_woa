@@ -262,7 +262,24 @@ NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESLIST Tra
                     ULONG i2 = READ_REGISTER_ULONG((PULONG)(va + V3D_HUB_IDENT2));
                     ULONG i3 = READ_REGISTER_ULONG((PULONG)(va + V3D_HUB_IDENT3));
                     Append(log, L"IDENT0=0x%08lx IDENT1=0x%08lx IDENT2=0x%08lx IDENT3=0x%08lx; ", i0, i1, i2, i3);
+                    if (stage >= 4) {
+                        ULONG k;
+                        Append(log, L"hub[0..0x3c]=");
+                        for (k = 0; k < 16; k++) Append(log, L"%08lx ", READ_REGISTER_ULONG((PULONG)(va + k * 4)));
+                        Append(log, L"; ");
+                    }
                     MmUnmapIoSpace(va, hubLen);
+                    if (stage >= 4) {
+                        PHYSICAL_ADDRESS c0; PUCHAR vc;
+                        c0.QuadPart = 0xfec04000ULL;
+                        vc = (PUCHAR)MmMapIoSpaceEx(c0, 0x1000, PAGE_READWRITE | PAGE_NOCACHE);
+                        if (vc) {
+                            Append(log, L"core0[0..0xc]=%08lx %08lx %08lx %08lx; ",
+                                READ_REGISTER_ULONG((PULONG)(vc + 0)), READ_REGISTER_ULONG((PULONG)(vc + 4)),
+                                READ_REGISTER_ULONG((PULONG)(vc + 8)), READ_REGISTER_ULONG((PULONG)(vc + 12)));
+                            MmUnmapIoSpace(vc, 0x1000);
+                        }
+                    }
                 } else Append(log, L"map FAILED; ");
             } else {
                 Append(log, L"stage2 SKIPPED (clock not on); ");
