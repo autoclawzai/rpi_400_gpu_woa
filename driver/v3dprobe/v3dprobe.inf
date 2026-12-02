@@ -3,7 +3,7 @@ Signature="$WINDOWS NT$"
 Class=System
 ClassGuid={4D36E97D-E325-11CE-BFC1-08002BE10318}
 Provider=%Provider%
-DriverVer=12/02/2026,1.0.0.0
+DriverVer=12/02/2026,1.0.1.0
 CatalogFile=v3dprobe.cat
 PnpLockdown=1
 
@@ -47,4 +47,4 @@ KmdfLibraryVersion=1.31
 [Strings]
 Provider="rpi_400_gpu_woa"
 Disk="v3dprobe disk"
-Dev="RPi400 VideoCore VI probe (phase 1A)"
+Dev="RPi400 VideoCore VI probe (phase 1B)"
