@@ -33,3 +33,11 @@ Also check the second candidate: the hub window may need the 0x4000 length used 
 2. Missing PM_GRAFX bits (PM_ISPOW/PM_POWUP/PM_ISFUNC ramp from `bcm2835_power_power_on` for the GRAFX domain), so the V3D power island itself is off.
 3. UEFI/firmware config (pftf RPi4 / config.txt) leaves V3D gated; compare with how Linux on the same SD stack boots (`vcgencmd`-equivalent state: GET_CLOCK_STATE after Linux boot).
 Next experiment: stage 6 = dump domain states 0..13, PM_GRAFX/PM_IMAGE/PM_PROC, then try the generic GRAFX power-on ramp.
+
+## Phase 1D (2026-12-02): firmware domain index fix
+- Linux `raspberrypi-power.c`: firmware domain index = DT binding index + 1, so V3D is firmware domain 2 (earlier tests used 1 = USB; it stayed on, harmless, a reboot restores it).
+- Domain 2: state 0 -> set on -> reads 1 (success is judged by the changed value, the firmware returns no error for unknown tags).
+- States at stage 0 (fw idx 1..14): 1=1 2=0 3=0 4=1 5=0 6=1 7=1 8..14=0.
+- V3D hub and core0 still read `0xdeadbeef` after domain 2 on + clock on + PM V3DRSTN + ASB master/slave enabled. HVS control reads fine.
+- Remaining gap: the generic GRAFX power island sequence (`bcm2835_power_power_on`: inrush ramp, ISPOW, memory repair, ISFUNC). The exact bit values must come from the kernel source (fetch of bcm2835-power.c failed this session; retry, do not guess register bits).
+- Alternative without guessing: capture PM_GRAFX/PM_IMAGE/CM_V3D state on a Linux boot of the same Pi (needs a reboot, so only if mandatory).
