@@ -5,6 +5,8 @@
  */
 #include <ntddk.h>
 #include <wdf.h>
+#include <ntstrsafe.h>
+#include <stdarg.h>
 
 DRIVER_INITIALIZE DriverEntry;
 EVT_WDF_DRIVER_DEVICE_ADD EvtDeviceAdd;

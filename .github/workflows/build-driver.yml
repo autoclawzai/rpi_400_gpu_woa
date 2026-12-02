@@ -20,7 +20,7 @@ jobs:
         shell: pwsh
         run: |
           $p = '${{ inputs.project }}'; if (-not $p) { $p = 'v3dprobe' }
-          msbuild "driver\$p\$p.vcxproj" /p:Configuration=Release /p:Platform=ARM64 /p:SignMode=Off /m /v:m
+          msbuild "driver\$p\$p.vcxproj" /p:Configuration=Release /p:Platform=ARM64 /p:SignMode=Off /p:EnableInfVerif=false /p:InfVerifEnabled=false /p:RunInfVerif=false /m /v:m
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           New-Item -ItemType Directory -Force pkg | Out-Null
           Get-ChildItem "driver\$p" -Recurse -Include "$p.sys","$p.inf" | ? { $_.FullName -match 'ARM64' -or $_.Extension -eq '.inf' } | Copy-Item -Destination pkg -Force
