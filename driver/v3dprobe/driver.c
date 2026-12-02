@@ -25,6 +25,9 @@
 #define TAG_GET_MAX_RATE    0x00030004
 #define TAG_GET_MIN_RATE    0x00030007
 #define CLOCK_ID_V3D        5
+#define TAG_GET_DOMAIN_STATE 0x00030030
+#define TAG_SET_DOMAIN_STATE 0x00038030
+#define DOMAIN_V3D          1   /* raspberrypi-power.h RPI_POWER_DOMAIN_V3D */
 
 #pragma pack(push, 1)
 typedef struct _MBX2 {          /* tags with two value words */
@@ -172,6 +175,15 @@ NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESLIST Tra
         Append(log, L"RPIQ open FAILED; ");
     } else {
         Query(fo, log, L"q0", &state, &rate);
+        {
+            ULONG dom = 0xff; NTSTATUS d0 = Mbx2(fo, TAG_GET_DOMAIN_STATE, DOMAIN_V3D, 0, &dom);
+            Append(log, L"dom0[v3d state=0x%lx(%x)]; ", dom, d0);
+            if (stage >= 1 && !(dom & 1)) {
+                NTSTATUS d1 = Mbx2(fo, TAG_SET_DOMAIN_STATE, DOMAIN_V3D, 1, &dom);
+                NTSTATUS d2 = Mbx2(fo, TAG_GET_DOMAIN_STATE, DOMAIN_V3D, 0, &dom);
+                Append(log, L"dom set(%x) -> state=0x%lx(%x); ", d1, dom, d2);
+            }
+        }
         if (stage >= 1 && !(state & 1)) {
             NTSTATUS sr = SetRate(fo, CLOCK_ID_V3D, 500000000, &tmp);
             NTSTATUS ss = Mbx2(fo, TAG_SET_CLOCK_STATE, CLOCK_ID_V3D, 1, &tmp);
