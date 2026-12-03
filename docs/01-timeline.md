@@ -6,3 +6,4 @@
 - 2026-12-02 Phase 1C: PM+ASB bridge enabled OK but V3D still reads 0xdeadbeef while HVS control reads fine. Next: domain/PM_GRAFX power ramp (docs/02-phase1b.md).
 - 2026-12-03 Phase 1B PASSED: V3D core ident reads 0x04443356 (V3D 4.x) after rpivid_asb (0xfec11000) bridge enable. Next: phase 2 (memory + MMU).
 - 2026-12-03 Phase 2A done: V3D 4.2 (8 QPUs, MMU) decoded; MMU enable + flush + readback OK (docs/03-phase2.md). Next: phase 3 first job.
+- 2026-12-03 Phase 3A done: CLE executed a NOP control list via MMU (CA reached end, no violations). Next: 3B job that writes memory.

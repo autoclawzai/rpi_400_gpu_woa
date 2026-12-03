@@ -21,3 +21,15 @@ Notes
 - Not yet verified: the GPU actually reading/writing through the MMU (needs a job; phase 3), interrupts, and which bus addresses the GPU can reach above 1 GB.
 
 Next: phase 3 = first command submit (clear a tile buffer, or a TFU copy that reads the 0xA5 buffer through the MMU) with an interrupt-driven completion.
+
+# Phase 3A - first GPU job: NOP control list through the MMU (2026-12-03)
+Driver stage 8. After the MMU is up, 64 bytes of NOP (0x01) are written to the data buffer (GPU VA 0x10000), then `CT0QBA = 0x10000`, `CT0QEA = 0x10040` (queueing the end address starts the CLE, registers from Linux v3d_regs.h: CT0CS 0x100, CT0CA 0x110, CT0QBA 0x160, CT0QEA 0x168 in core0).
+
+Result on the Pi:
+- before: CS = 0, CA = 0.
+- after 10 us: **CA = 0x00010040** (= end address), CS = 0, core INT_STS = 0, hub INT_STS = 0, MMU VIO_ID/VIO_ADDR = 0 (no violation).
+- So the CLE fetched the list through the page table and walked it to the end: GPU bus master read path and MMU translation work. No hang, no reboot, Ethernet up. Failure path (bridge stop + V3D held in reset) is implemented but was not needed.
+
+Not yet proven: a GPU *write* to system memory (needed to confirm the bus address mapping both ways), and which RAM ranges the GPU can reach (test so far is under 1 GB for the data buffer, page table at 0xf98de000).
+
+Next: phase 3B = a job that writes memory. Options: (a) TFU conversion with a tiny image (needs ICFG/IIA/IOS bit layouts from the Mesa v3d packet definitions), (b) a render CL that clears and stores a tile (binner+render lists, tile alloc memory). (a) is smaller; fetch exact encodings first, do not guess.
