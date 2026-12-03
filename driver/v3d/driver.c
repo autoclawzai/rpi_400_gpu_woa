@@ -207,19 +207,19 @@ static NTSTATUS ConnectIrqs(PV3D_CTX c)
         if (c->irqObj[i]) continue;
         RtlZeroMemory(&p, sizeof p);
         p.Version = CONNECT_FULLY_SPECIFIED_GROUP;
-        p.FullySpecifiedGroup.PhysicalDeviceObject = WdfDeviceWdmGetPhysicalDevice(c->Device);
-        p.FullySpecifiedGroup.InterruptObject = &c->irqObj[i];
-        p.FullySpecifiedGroup.ServiceRoutine = V3dIsr;
-        p.FullySpecifiedGroup.ServiceContext = c;
-        p.FullySpecifiedGroup.SpinLock = NULL;
-        p.FullySpecifiedGroup.SynchronizeIrql = (KIRQL)d->u.Interrupt.Level;
-        p.FullySpecifiedGroup.FloatingSave = FALSE;
-        p.FullySpecifiedGroup.ShareVector = (d->ShareDisposition == CmResourceShareShared);
-        p.FullySpecifiedGroup.Vector = d->u.Interrupt.Vector;
-        p.FullySpecifiedGroup.Irql = (KIRQL)d->u.Interrupt.Level;
-        p.FullySpecifiedGroup.InterruptMode = (d->Flags & CM_RESOURCE_INTERRUPT_LATCHED) ? Latched : LevelSensitive;
-        p.FullySpecifiedGroup.ProcessorEnableMask = d->u.Interrupt.Affinity;
-        p.FullySpecifiedGroup.Group = d->u.Interrupt.Group;
+        p.FullySpecified.PhysicalDeviceObject = WdfDeviceWdmGetPhysicalDevice(c->Device);
+        p.FullySpecified.InterruptObject = &c->irqObj[i];
+        p.FullySpecified.ServiceRoutine = V3dIsr;
+        p.FullySpecified.ServiceContext = c;
+        p.FullySpecified.SpinLock = NULL;
+        p.FullySpecified.SynchronizeIrql = (KIRQL)d->u.Interrupt.Level;
+        p.FullySpecified.FloatingSave = FALSE;
+        p.FullySpecified.ShareVector = (d->ShareDisposition == CmResourceShareShared);
+        p.FullySpecified.Vector = d->u.Interrupt.Vector;
+        p.FullySpecified.Irql = (KIRQL)d->u.Interrupt.Level;
+        p.FullySpecified.InterruptMode = (d->Flags & CM_RESOURCE_INTERRUPT_LATCHED) ? Latched : LevelSensitive;
+        p.FullySpecified.ProcessorEnableMask = d->u.Interrupt.Affinity;
+        p.FullySpecified.Group = 0;
         st = IoConnectInterruptEx(&p);
         if (!NT_SUCCESS(st)) { Log(c, L"IoConnectInterruptEx[%lu] failed 0x%08lx; ", i, st); c->irqObj[i] = NULL; return st; }
     }
@@ -322,7 +322,7 @@ static BOOLEAN AsbDisable(PUCHAR b, ULONG reg)
 }
 
 /* firmware clock + domain, PM reset release, bridges, ID check */
-static BOOLEAN PowerOn(PV3D_CTX c)
+static BOOLEAN V3dPowerOn(PV3D_CTX c)
 {
     FILE_OBJECT *fo = OpenRpiq(); ULONG st = 0, rate = 0, dom = 0, tmp = 0, v;
     if (!fo) { Log(c, L"RPIQ open failed; "); return FALSE; }
@@ -398,7 +398,7 @@ static NTSTATUS DoInit(PV3D_CTX c)
 {
     if (c->up) { Log(c, L"already up; "); return STATUS_SUCCESS; }
     if (!c->hub || !c->core || !c->pm || !c->rasb) { Log(c, L"registers not mapped; "); return STATUS_DEVICE_NOT_READY; }
-    if (!PowerOn(c)) return STATUS_DEVICE_NOT_READY;
+    if (!V3dPowerOn(c)) return STATUS_DEVICE_NOT_READY;
     if (!AllocMemory(c)) { Log(c, L"alloc failed; "); FreeMemory(c); return STATUS_INSUFFICIENT_RESOURCES; }
     MmuProgram(c);
     if (!NT_SUCCESS(ConnectIrqs(c))) { DisconnectIrqs(c); return STATUS_UNSUCCESSFUL; }
