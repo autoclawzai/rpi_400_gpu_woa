@@ -33,3 +33,15 @@ Result on the Pi:
 Not yet proven: a GPU *write* to system memory (needed to confirm the bus address mapping both ways), and which RAM ranges the GPU can reach (test so far is under 1 GB for the data buffer, page table at 0xf98de000).
 
 Next: phase 3B = a job that writes memory. Options: (a) TFU conversion with a tiny image (needs ICFG/IIA/IOS bit layouts from the Mesa v3d packet definitions), (b) a render CL that clears and stores a tile (binner+render lists, tile alloc memory). (a) is smaller; fetch exact encodings first, do not guess.
+
+# Phase 3B - TFU job writes memory (2026-12-03) - PASSED
+Driver stage 9. Encodings taken from Mesa `src/gallium/drivers/v3d/v3d_blit.c` (v3d_tfu), cloned in the sandbox from a GitHub mirror (anholt/mesa, Igalia/mesa; gitlab is blocked); the web fetch tool could not return the TFU bit layouts.
+
+Job: copy a 16x4 R32F image, raster (stride 64 B) -> LINEARTILE (4 utiles of 4x4 px, 64 B each).
+- Registers (hub): IIA = 0x10000 (GPU VA), IIS = 16 (pixels), ICA/IUA = 0, IOA = 0x11000 | (3 << 3) (LINEARTILE), IOS = (4 << 16) | 16, COEF0-3 = 0, ICFG last = (RASTER 0 << 18) | (R32F 29 << 9) which starts the job.
+- Completion: TFU_CS.CVTCT (bits 23:16) changed 0x00 -> 0x01 (cs 0x00002000 -> 0x00012000) within 10 us.
+- Check: CPU compares the destination with the expected LINEARTILE layout, offset = 64*(x/4) + (x&3)*4 + (y&3)*16: **0 mismatches out of 64**. dst[0..7] = 3f800000 3f800001 3f800002 3f800003 3f800010 3f800011 3f800012 3f800013. No MMU violation, no interrupt status, no hang, no reboot, Ethernet up.
+
+What this proves: the GPU reads and writes system memory through our page table, the MMU, the bus addresses (data buffer < 1 GB, page table at 0xf98de000) and the TFU all work on Windows.
+
+Still open for phase 3C/4: interrupts (everything so far is polled), a GPU reset path that has been exercised, a persistent (non-probe) driver that keeps the MMU/page table up, buffer allocation for many objects (4 MB contiguous page table problem), and the shader path (CSD/CLE) for real rendering.
