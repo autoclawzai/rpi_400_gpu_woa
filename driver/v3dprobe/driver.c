@@ -160,6 +160,31 @@ static BOOLEAN V3dAsbPowerOn(PWCHAR log)
     return ok;
 }
 
+/* BCM2711: Linux uses the "rpivid_asb" block (bus 0x7ec11000) for the V3D M/S bridge controls */
+static BOOLEAN V3dRpividAsbOn(PWCHAR log)
+{
+    PHYSICAL_ADDRESS ab; PUCHAR v; BOOLEAN ok = FALSE;
+    ab.QuadPart = 0xfec11000ULL;
+    v = (PUCHAR)MmMapIoSpaceEx(ab, 0x20, PAGE_READWRITE | PAGE_NOCACHE);
+    if (!v) { Append(log, L"rpivid_asb map FAILED; "); return FALSE; }
+    {
+        ULONG s0 = READ_REGISTER_ULONG((PULONG)(v + ASB_V3D_S_CTRL));
+        ULONG m0 = READ_REGISTER_ULONG((PULONG)(v + ASB_V3D_M_CTRL));
+        Append(log, L"rpivid_asb S=0x%08lx M=0x%08lx; ", s0, m0);
+        if (s0 != 0xdeadbeef && m0 != 0xdeadbeef) {
+            BOOLEAN m = AsbEnable(v, ASB_V3D_M_CTRL);
+            BOOLEAN sl = AsbEnable(v, ASB_V3D_S_CTRL);
+            Append(log, L"after S=0x%08lx M=0x%08lx m=%d s=%d; ",
+                READ_REGISTER_ULONG((PULONG)(v + ASB_V3D_S_CTRL)), READ_REGISTER_ULONG((PULONG)(v + ASB_V3D_M_CTRL)), m, sl);
+            ok = m && sl;
+        } else {
+            Append(log, L"rpivid_asb unreadable, skipped; ");
+        }
+    }
+    MmUnmapIoSpace(v, 0x20);
+    return ok;
+}
+
 static FILE_OBJECT *OpenRpiq(void)
 {
     UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\DosDevices\\RPIQ");
@@ -262,6 +287,7 @@ NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESLIST Tra
             if (stage >= 3 && (state & 1) && rate > 0) {
                 BOOLEAN r = V3dAsbPowerOn(log);
                 Append(log, L"asb_on=%d; ", r);
+                if (stage >= 6) { r = V3dRpividAsbOn(log); Append(log, L"rpivid_asb_on=%d; ", r); }
             }
             if ((state & 1) && rate > 0 && hub.QuadPart && hubLen >= 0x20) {
                 PUCHAR va = (PUCHAR)MmMapIoSpaceEx(hub, hubLen, PAGE_READWRITE | PAGE_NOCACHE);
