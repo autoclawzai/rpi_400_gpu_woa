@@ -41,3 +41,20 @@ Next experiment: stage 6 = dump domain states 0..13, PM_GRAFX/PM_IMAGE/PM_PROC, 
 - V3D hub and core0 still read `0xdeadbeef` after domain 2 on + clock on + PM V3DRSTN + ASB master/slave enabled. HVS control reads fine.
 - Remaining gap: the generic GRAFX power island sequence (`bcm2835_power_power_on`: inrush ramp, ISPOW, memory repair, ISFUNC). The exact bit values must come from the kernel source (fetch of bcm2835-power.c failed this session; retry, do not guess register bits).
 - Alternative without guessing: capture PM_GRAFX/PM_IMAGE/CM_V3D state on a Linux boot of the same Pi (needs a reboot, so only if mandatory).
+
+## PHASE 1B PASSED (2026-12-03): V3D answers
+Root cause: on BCM2711 Linux (`bcm2835-power.c`) does NOT use the 0xfe00a000 ASB for V3D; it uses the `rpivid_asb` block (bus 0x7ec11000 = ARM 0xfec11000, size 0x20): V3D_S_CTRL at +0x08, V3D_M_CTRL at +0x0c. Also on BCM2711 the generic GRAFX power-on ramp is skipped (firmware owns it), so that gap was not needed.
+
+Working sequence (driver stage 6), no reboot:
+1. RPIQ: clock 5 (V3D) rate 500 MHz + on.
+2. RPIQ: firmware power domain 2 (V3D = DT index 1 + 1) on.
+3. PM_GRAFX (0xfe100000+0x10c) |= V3DRSTN (bit 6) with password 0x5a000000.
+4. rpivid_asb: clear ASB_REQ_STOP in M_CTRL and S_CTRL, wait ACK clear. Before: S=M=0x7 (stopped), after: 0x4.
+
+Result:
+- core0 (0xfec04000) +0x00 = `0x04443356` ("V3D", tech version 4), +0x04 = `0x81001422`, +0x08 = `0x40078121`, +0x0c = `0x00000078`.
+- hub (0xfec00000): +0x00 = 0xf, +0x04 = 0x45, IDENT0 (+0x08) = `0x42554856` ("VHUB"), IDENT1 = `0x000e1124`, IDENT2 = `0x100`, IDENT3 = `0xe00`.
+- No hang, no crash, no reboot, Ethernet up. Guard confirmed.
+- TODO: decode IDENT1/2/3 fields (slices, QPUs per slice, TMUs, revision) exactly against Linux `v3d_regs.h` before relying on them.
+
+Next: phase 2 = GPU memory + MMU (contiguous alloc, page table, interrupts).
