@@ -226,7 +226,10 @@ static VOID V3dMmuProbe(PWCHAR log)
     ULONG i, ctl;
     hi.QuadPart = 0x3c000000;                       /* stay under 1 GB for the first tests */
     hubpa.QuadPart = V3D_HUB_PA;
-    pt = (PULONG)MmAllocateContiguousMemorySpecifyCache(PT_BYTES, lo, hi, bnd, MmNonCached);
+    {
+        PHYSICAL_ADDRESS hiPt; hiPt.QuadPart = 0xfc000000ULL;   /* 4 MB contiguous rarely exists below 1 GB */
+        pt = (PULONG)MmAllocateContiguousMemorySpecifyCache(PT_BYTES, lo, hiPt, bnd, MmNonCached);
+    }
     scratch = MmAllocateContiguousMemorySpecifyCache(PAGE_SIZE, lo, hi, bnd, MmNonCached);
     data = MmAllocateContiguousMemorySpecifyCache(DATA_BYTES, lo, hi, bnd, MmNonCached);
     hub = (PUCHAR)MmMapIoSpaceEx(hubpa, V3D_HUB_MAP_LEN, PAGE_READWRITE | PAGE_NOCACHE);
