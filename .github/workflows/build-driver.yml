@@ -4,7 +4,7 @@ on:
     inputs:
       project:
         description: driver folder under driver/
-        default: v3dprobe
+        default: v3d
   push:
     paths: ['driver/**', '.github/workflows/build-driver.yml']
 
@@ -19,7 +19,7 @@ jobs:
       - name: Build ARM64
         shell: pwsh
         run: |
-          $p = '${{ inputs.project }}'; if (-not $p) { $p = 'v3dprobe' }
+          $p = '${{ inputs.project }}'; if (-not $p) { $p = 'v3d' }
           msbuild "driver\$p\$p.vcxproj" /p:Configuration=Release /p:Platform=ARM64 /p:SignMode=Off /p:EnableInfVerif=false /p:InfVerifEnabled=false /p:RunInfVerif=false /m /v:m
           Write-Host "msbuild exit $LASTEXITCODE (InfVerif/inf2cat errors tolerated; .sys must exist)"
           New-Item -ItemType Directory -Force pkg | Out-Null
@@ -30,7 +30,7 @@ jobs:
       - name: Catalog + test-sign
         shell: pwsh
         run: |
-          $p = '${{ inputs.project }}'; if (-not $p) { $p = 'v3dprobe' }
+          $p = '${{ inputs.project }}'; if (-not $p) { $p = 'v3d' }
           $wdk = (Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\10.*\x86\inf2cat.exe' | Sort-Object FullName | Select -Last 1)
           $bin = Split-Path $wdk.FullName
           $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=rpi400-gpu-test' -CertStoreLocation Cert:\CurrentUser\My
