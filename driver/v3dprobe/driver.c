@@ -219,7 +219,41 @@ static BOOLEAN WaitClear(PUCHAR base, ULONG reg, ULONG mask)
     return FALSE;
 }
 
-static VOID V3dMmuProbe(PWCHAR log)
+#define CORE_PA            0xfec04000ULL
+#define V3D_CLE_CT0CS      0x100
+#define V3D_CLE_CT0CA      0x110
+#define V3D_CLE_CT0QBA     0x160
+#define V3D_CLE_CT0QEA     0x168
+#define V3D_CTL_INT_STS    0x050
+#define V3D_MMU_VIO_ID     0x122c
+#define V3D_MMU_VIO_ADDR   0x1234
+#define CL_NOP             0x01
+
+/* Phase 3A: run a control list of NOPs fetched by the CLE through the MMU. Proves GPU DMA read + MMU + CLE. */
+static BOOLEAN V3dRunNopList(PWCHAR log, PUCHAR hub, PVOID data)
+{
+    PHYSICAL_ADDRESS cpa; PUCHAR core; ULONG i, ca = 0, end = (ULONG)GPU_VA_DATA + 64; BOOLEAN done = FALSE;
+    cpa.QuadPart = CORE_PA;
+    core = (PUCHAR)MmMapIoSpaceEx(cpa, 0x1000, PAGE_READWRITE | PAGE_NOCACHE);
+    if (!core) { Append(log, L"cle: core map FAILED; "); return FALSE; }
+    RtlFillMemory(data, 64, CL_NOP);
+    KeMemoryBarrier();
+    Append(log, L"cle: before CS=0x%08lx CA=0x%08lx; ", READ_REGISTER_ULONG((PULONG)(core + V3D_CLE_CT0CS)), READ_REGISTER_ULONG((PULONG)(core + V3D_CLE_CT0CA)));
+    WRITE_REGISTER_ULONG((PULONG)(core + V3D_CLE_CT0QBA), (ULONG)GPU_VA_DATA);
+    WRITE_REGISTER_ULONG((PULONG)(core + V3D_CLE_CT0QEA), end);       /* queueing the end address starts the list */
+    for (i = 0; i < 2000; i++) {                                       /* up to ~20 ms */
+        ca = READ_REGISTER_ULONG((PULONG)(core + V3D_CLE_CT0CA));
+        if (ca == end) { done = TRUE; break; }
+        KeStallExecutionProcessor(10);
+    }
+    Append(log, L"cle: done=%d after=%lu us CA=0x%08lx CS=0x%08lx core_int=0x%08lx hub_int=0x%08lx mmu_vio_id=0x%08lx mmu_vio_addr=0x%08lx; ",
+        done, i * 10, ca, READ_REGISTER_ULONG((PULONG)(core + V3D_CLE_CT0CS)), READ_REGISTER_ULONG((PULONG)(core + V3D_CTL_INT_STS)),
+        READ_REGISTER_ULONG((PULONG)(hub + 0x50)), READ_REGISTER_ULONG((PULONG)(hub + V3D_MMU_VIO_ID)), READ_REGISTER_ULONG((PULONG)(hub + V3D_MMU_VIO_ADDR)));
+    MmUnmapIoSpace(core, 0x1000);
+    return done;
+}
+
+static VOID V3dMmuProbe(PWCHAR log, ULONG stage)
 {
     PHYSICAL_ADDRESS lo = {0}, hi, bnd = {0}, hubpa;
     PULONG pt; PVOID scratch, data; PUCHAR hub;
@@ -270,6 +304,27 @@ static VOID V3dMmuProbe(PWCHAR log)
                 READ_REGISTER_ULONG((PULONG)(hub + V3D_MMU_ILLEGAL_ADDR)));
         }
         Append(log, L"hub_int_sts=0x%08lx; ", READ_REGISTER_ULONG((PULONG)(hub + 0x50)));
+        if (stage >= 8) {
+            BOOLEAN ok = V3dRunNopList(log, hub, data);
+            if (!ok) {
+                /* hard stop: request bridge stop + put V3D in reset (Linux power-off order). Next restart re-runs bring-up. */
+                PHYSICAL_ADDRESS pm = {0}, ab = {0}; PUCHAR vpm, vab;
+                pm.QuadPart = PM_BASE_PA; ab.QuadPart = 0xfec11000ULL;
+                vpm = (PUCHAR)MmMapIoSpaceEx(pm, PM_LEN, PAGE_READWRITE | PAGE_NOCACHE);
+                vab = (PUCHAR)MmMapIoSpaceEx(ab, 0x20, PAGE_READWRITE | PAGE_NOCACHE);
+                if (vpm && vab) {
+                    ULONG v;
+                    v = READ_REGISTER_ULONG((PULONG)(vab + ASB_V3D_S_CTRL)); WRITE_REGISTER_ULONG((PULONG)(vab + ASB_V3D_S_CTRL), PM_PASSWORD | (v | ASB_REQ_STOP));
+                    v = READ_REGISTER_ULONG((PULONG)(vab + ASB_V3D_M_CTRL)); WRITE_REGISTER_ULONG((PULONG)(vab + ASB_V3D_M_CTRL), PM_PASSWORD | (v | ASB_REQ_STOP));
+                    KeStallExecutionProcessor(10);
+                    v = READ_REGISTER_ULONG((PULONG)(vpm + PM_GRAFX)); WRITE_REGISTER_ULONG((PULONG)(vpm + PM_GRAFX), PM_PASSWORD | (v & ~PM_V3DRSTN));
+                    Append(log, L"cle: FAILED -> V3D bridge stopped + held in reset; ");
+                }
+                if (vpm) MmUnmapIoSpace(vpm, PM_LEN);
+                if (vab) MmUnmapIoSpace(vab, 0x20);
+                goto out;
+            }
+        }
         /* teardown: leave the GPU as we found it */
         WRITE_REGISTER_ULONG((PULONG)(hub + V3D_MMU_CTL), 0);
         WRITE_REGISTER_ULONG((PULONG)(hub + V3D_MMUC_CONTROL), 0);
@@ -386,7 +441,7 @@ NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESLIST Tra
                 BOOLEAN r = V3dAsbPowerOn(log);
                 Append(log, L"asb_on=%d; ", r);
                 if (stage >= 6) { r = V3dRpividAsbOn(log); Append(log, L"rpivid_asb_on=%d; ", r); }
-                if (stage >= 7 && r) V3dMmuProbe(log);
+                if (stage >= 7 && r) V3dMmuProbe(log, stage);
             }
             if ((state & 1) && rate > 0 && hub.QuadPart && hubLen >= 0x20) {
                 PUCHAR va = (PUCHAR)MmMapIoSpaceEx(hub, hubLen, PAGE_READWRITE | PAGE_NOCACHE);
