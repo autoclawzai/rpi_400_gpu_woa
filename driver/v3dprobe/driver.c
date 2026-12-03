@@ -63,7 +63,7 @@ DRIVER_INITIALIZE DriverEntry;
 EVT_WDF_DRIVER_DEVICE_ADD EvtDeviceAdd;
 EVT_WDF_DEVICE_PREPARE_HARDWARE EvtPrepareHardware;
 
-#define LOGCCH 2048
+#define LOGCCH 4096
 
 static VOID Append(PWCHAR buf, PCWSTR fmt, ...)
 {
@@ -185,6 +185,96 @@ static BOOLEAN V3dRpividAsbOn(PWCHAR log)
     return ok;
 }
 
+/* ---- phase 2A: V3D MMU bring-up with a page table, then tear down (no job submitted yet) ---- */
+#define V3D_HUB_PA          0xfec00000ULL
+#define V3D_HUB_MAP_LEN     0x4000
+#define V3D_MMUC_CONTROL    0x1000
+#define V3D_MMU_CTL         0x1200
+#define V3D_MMU_PT_PA_BASE  0x1204
+#define V3D_MMU_ILLEGAL_ADDR 0x1230
+#define MMUC_ENABLE 1UL
+#define MMUC_FLUSH  2UL
+#define MMUC_FLUSHING 4UL
+#define MMU_CTL_ENABLE (1UL << 0)
+#define MMU_CTL_TLB_CLEAR (1UL << 2)
+#define MMU_CTL_TLB_CLEARING (1UL << 7)
+#define MMU_CTL_WRITE_VIOLATION_ABORT (1UL << 11)
+#define MMU_CTL_PT_INVALID (1UL << 20)
+#define MMU_CTL_PT_INVALID_ABORT (1UL << 19)
+#define MMU_CTL_CAP_EXCEEDED_ABORT (1UL << 26)
+#define MMU_ILLEGAL_ADDR_ENABLE (1UL << 31)
+#define PTE_WRITEABLE (1UL << 29)
+#define PTE_VALID (1UL << 28)
+#define PT_BYTES (4UL * 1024 * 1024)
+#define GPU_VA_DATA 0x10000UL
+#define DATA_BYTES  0x10000UL
+
+static BOOLEAN WaitClear(PUCHAR base, ULONG reg, ULONG mask)
+{
+    ULONG i;
+    for (i = 0; i < 1000; i++) {
+        if (!(READ_REGISTER_ULONG((PULONG)(base + reg)) & mask)) return TRUE;
+        KeStallExecutionProcessor(1);
+    }
+    return FALSE;
+}
+
+static VOID V3dMmuProbe(PWCHAR log)
+{
+    PHYSICAL_ADDRESS lo = {0}, hi, bnd = {0}, hubpa;
+    PULONG pt; PVOID scratch, data; PUCHAR hub;
+    ULONG i, ctl;
+    hi.QuadPart = 0x3c000000;                       /* stay under 1 GB for the first tests */
+    hubpa.QuadPart = V3D_HUB_PA;
+    pt = (PULONG)MmAllocateContiguousMemorySpecifyCache(PT_BYTES, lo, hi, bnd, MmNonCached);
+    scratch = MmAllocateContiguousMemorySpecifyCache(PAGE_SIZE, lo, hi, bnd, MmNonCached);
+    data = MmAllocateContiguousMemorySpecifyCache(DATA_BYTES, lo, hi, bnd, MmNonCached);
+    hub = (PUCHAR)MmMapIoSpaceEx(hubpa, V3D_HUB_MAP_LEN, PAGE_READWRITE | PAGE_NOCACHE);
+    if (!pt || !scratch || !data || !hub) {
+        Append(log, L"mmu: alloc/map FAILED pt=%p scr=%p data=%p hub=%p; ", pt, scratch, data, hub);
+        goto out;
+    }
+    RtlZeroMemory(pt, PT_BYTES); RtlZeroMemory(scratch, PAGE_SIZE); RtlFillMemory(data, DATA_BYTES, 0xA5);
+    {
+        ULONG64 dpa = MmGetPhysicalAddress(data).QuadPart;
+        ULONG64 ppa = MmGetPhysicalAddress(pt).QuadPart;
+        ULONG64 spa = MmGetPhysicalAddress(scratch).QuadPart;
+        for (i = 0; i < DATA_BYTES / PAGE_SIZE; i++)
+            pt[(GPU_VA_DATA / PAGE_SIZE) + i] = PTE_WRITEABLE | PTE_VALID | (ULONG)((dpa >> 12) + i);
+        KeMemoryBarrier();
+        Append(log, L"mmu: pt_pa=0x%llx scratch_pa=0x%llx data_pa=0x%llx gpu_va=0x%lx; ", ppa, spa, dpa, GPU_VA_DATA);
+
+        WRITE_REGISTER_ULONG((PULONG)(hub + V3D_MMU_PT_PA_BASE), (ULONG)(ppa >> 12));
+        WRITE_REGISTER_ULONG((PULONG)(hub + V3D_MMU_CTL), MMU_CTL_ENABLE | MMU_CTL_PT_INVALID | MMU_CTL_PT_INVALID_ABORT |
+                                                          MMU_CTL_WRITE_VIOLATION_ABORT | MMU_CTL_CAP_EXCEEDED_ABORT);
+        WRITE_REGISTER_ULONG((PULONG)(hub + V3D_MMU_ILLEGAL_ADDR), (ULONG)(spa >> 12) | MMU_ILLEGAL_ADDR_ENABLE);
+        WRITE_REGISTER_ULONG((PULONG)(hub + V3D_MMUC_CONTROL), MMUC_ENABLE);
+        /* flush all (v3d_mmu_flush_all) */
+        WaitClear(hub, V3D_MMU_CTL, MMU_CTL_TLB_CLEARING);
+        ctl = READ_REGISTER_ULONG((PULONG)(hub + V3D_MMU_CTL));
+        WRITE_REGISTER_ULONG((PULONG)(hub + V3D_MMU_CTL), ctl | MMU_CTL_TLB_CLEAR);
+        WRITE_REGISTER_ULONG((PULONG)(hub + V3D_MMUC_CONTROL), MMUC_FLUSH | MMUC_ENABLE);
+        {
+            BOOLEAN a = WaitClear(hub, V3D_MMU_CTL, MMU_CTL_TLB_CLEARING);
+            BOOLEAN b = WaitClear(hub, V3D_MMUC_CONTROL, MMUC_FLUSHING);
+            Append(log, L"mmu: flush tlb_ok=%d mmuc_ok=%d ctl=0x%08lx pt_base=0x%08lx illegal=0x%08lx; ", a, b,
+                READ_REGISTER_ULONG((PULONG)(hub + V3D_MMU_CTL)),
+                READ_REGISTER_ULONG((PULONG)(hub + V3D_MMU_PT_PA_BASE)),
+                READ_REGISTER_ULONG((PULONG)(hub + V3D_MMU_ILLEGAL_ADDR)));
+        }
+        Append(log, L"hub_int_sts=0x%08lx; ", READ_REGISTER_ULONG((PULONG)(hub + 0x50)));
+        /* teardown: leave the GPU as we found it */
+        WRITE_REGISTER_ULONG((PULONG)(hub + V3D_MMU_CTL), 0);
+        WRITE_REGISTER_ULONG((PULONG)(hub + V3D_MMUC_CONTROL), 0);
+        Append(log, L"mmu: torn down; ");
+    }
+out:
+    if (hub) MmUnmapIoSpace(hub, V3D_HUB_MAP_LEN);
+    if (pt) MmFreeContiguousMemory(pt);
+    if (scratch) MmFreeContiguousMemory(scratch);
+    if (data) MmFreeContiguousMemory(data);
+}
+
 static FILE_OBJECT *OpenRpiq(void)
 {
     UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\DosDevices\\RPIQ");
@@ -288,6 +378,7 @@ NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESLIST Tra
                 BOOLEAN r = V3dAsbPowerOn(log);
                 Append(log, L"asb_on=%d; ", r);
                 if (stage >= 6) { r = V3dRpividAsbOn(log); Append(log, L"rpivid_asb_on=%d; ", r); }
+                if (stage >= 7 && r) V3dMmuProbe(log);
             }
             if ((state & 1) && rate > 0 && hub.QuadPart && hubLen >= 0x20) {
                 PUCHAR va = (PUCHAR)MmMapIoSpaceEx(hub, hubLen, PAGE_READWRITE | PAGE_NOCACHE);
