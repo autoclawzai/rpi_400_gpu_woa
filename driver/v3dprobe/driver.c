@@ -320,13 +320,14 @@ NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
 
 NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESLIST Translated)
 {
-    WCHAR log[LOGCCH] = L"";
+    PWCHAR log = (PWCHAR)ExAllocatePool2(POOL_FLAG_PAGED, LOGCCH * sizeof(WCHAR), 'dp3v');
     ULONG n = WdfCmResourceListGetCount(Translated), i;
     ULONG stage = 0, state = 0, rate = 0, tmp = 0;
     PHYSICAL_ADDRESS hub = {0}; ULONG hubLen = 0;
     WDFKEY key = NULL; UNICODE_STRING name, val;
     FILE_OBJECT *fo;
     UNREFERENCED_PARAMETER(Raw);
+    if (!log) return STATUS_SUCCESS;
 
     if (NT_SUCCESS(WdfDeviceOpenRegistryKey(Device, PLUGPLAY_REGKEY_DEVICE, KEY_READ | KEY_SET_VALUE, WDF_NO_OBJECT_ATTRIBUTES, &key))) {
         RtlInitUnicodeString(&name, L"Stage");
@@ -432,5 +433,6 @@ NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESLIST Tra
         WdfRegistryAssignUnicodeString(key, &name, &val);
         WdfRegistryClose(key);
     }
+    ExFreePoolWithTag(log, 'dp3v');
     return STATUS_SUCCESS;
 }
