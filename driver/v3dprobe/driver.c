@@ -253,6 +253,63 @@ static BOOLEAN V3dRunNopList(PWCHAR log, PUCHAR hub, PVOID data)
     return done;
 }
 
+/* ---- Phase 3B: TFU job (raster -> LINEARTILE copy, 16x4 R32F). Encodings from Mesa v3d_blit.c (v3d_tfu). ---- */
+#define V3D_TFU_CS   0x400
+#define V3D_TFU_ICFG 0x408
+#define V3D_TFU_IIA  0x40c
+#define V3D_TFU_ICA  0x410
+#define V3D_TFU_IIS  0x414
+#define V3D_TFU_IUA  0x418
+#define V3D_TFU_IOA  0x41c
+#define V3D_TFU_IOS  0x420
+#define V3D_TFU_COEF0 0x424
+#define TFU_CS_TFURST (1UL << 31)
+#define TFU_CVTCT(cs) (((cs) >> 16) & 0xff)
+#define TFU_ICFG_TTYPE_SHIFT 9
+#define TFU_ICFG_FORMAT_SHIFT 18
+#define TFU_FORMAT_RASTER 0
+#define TFU_IOA_FORMAT_SHIFT 3
+#define TFU_IOA_FORMAT_LINEARTILE 3
+#define TEX_FMT_R32F 29
+#define TFU_SRC_VA 0x10000UL
+#define TFU_DST_VA 0x11000UL
+
+static BOOLEAN V3dRunTfu(PWCHAR log, PUCHAR hub, PUCHAR data)
+{
+    PULONG src = (PULONG)data;                       /* GPU VA 0x10000 */
+    PULONG dst = (PULONG)(data + (TFU_DST_VA - GPU_VA_DATA));
+    ULONG x, y, i, cs0, cs1 = 0, bad = 0; BOOLEAN done = FALSE;
+    /* source: 16 x 4 raster, stride 64 bytes. Normal floats near 1.0 so no NaN canonicalisation. */
+    for (y = 0; y < 4; y++) for (x = 0; x < 16; x++) src[y * 16 + x] = 0x3f800000UL + (y * 16 + x);
+    RtlFillMemory(dst, 256, 0xA5);
+    KeMemoryBarrier();
+    cs0 = READ_REGISTER_ULONG((PULONG)(hub + V3D_TFU_CS));
+    WRITE_REGISTER_ULONG((PULONG)(hub + V3D_TFU_IIA), (ULONG)TFU_SRC_VA);
+    WRITE_REGISTER_ULONG((PULONG)(hub + V3D_TFU_IIS), 16);                       /* raster stride in pixels */
+    WRITE_REGISTER_ULONG((PULONG)(hub + V3D_TFU_ICA), 0);
+    WRITE_REGISTER_ULONG((PULONG)(hub + V3D_TFU_IUA), 0);
+    WRITE_REGISTER_ULONG((PULONG)(hub + V3D_TFU_IOA), (ULONG)TFU_DST_VA | (TFU_IOA_FORMAT_LINEARTILE << TFU_IOA_FORMAT_SHIFT));
+    WRITE_REGISTER_ULONG((PULONG)(hub + V3D_TFU_IOS), (4UL << 16) | 16UL);       /* height << 16 | width */
+    for (i = 0; i < 4; i++) WRITE_REGISTER_ULONG((PULONG)(hub + V3D_TFU_COEF0 + 4 * i), 0);
+    /* ICFG last: starts the job */
+    WRITE_REGISTER_ULONG((PULONG)(hub + V3D_TFU_ICFG), (TFU_FORMAT_RASTER << TFU_ICFG_FORMAT_SHIFT) | (TEX_FMT_R32F << TFU_ICFG_TTYPE_SHIFT));
+    for (i = 0; i < 2000; i++) {
+        cs1 = READ_REGISTER_ULONG((PULONG)(hub + V3D_TFU_CS));
+        if (TFU_CVTCT(cs1) != TFU_CVTCT(cs0)) { done = TRUE; break; }
+        KeStallExecutionProcessor(10);
+    }
+    KeMemoryBarrier();
+    for (y = 0; y < 4; y++) for (x = 0; x < 16; x++) {
+        ULONG off = 64 * (x / 4) + (x & 3) * 4 + (y & 3) * 16;      /* LINEARTILE offset, cpp 4 (4x4 utile) */
+        if (*(PULONG)((PUCHAR)dst + off) != src[y * 16 + x]) bad++;
+    }
+    Append(log, L"tfu: done=%d after=%lu us cs0=0x%08lx cs1=0x%08lx mismatches=%lu/64 dst[0..7]=%08lx %08lx %08lx %08lx %08lx %08lx %08lx %08lx hub_int=0x%08lx mmu_vio=0x%08lx/0x%08lx; ",
+        done, i * 10, cs0, cs1, bad, dst[0], dst[1], dst[2], dst[3], dst[4], dst[5], dst[6], dst[7],
+        READ_REGISTER_ULONG((PULONG)(hub + 0x50)), READ_REGISTER_ULONG((PULONG)(hub + V3D_MMU_VIO_ID)), READ_REGISTER_ULONG((PULONG)(hub + V3D_MMU_VIO_ADDR)));
+    if (!done) WRITE_REGISTER_ULONG((PULONG)(hub + V3D_TFU_CS), TFU_CS_TFURST);
+    return done;
+}
+
 static VOID V3dMmuProbe(PWCHAR log, ULONG stage)
 {
     PHYSICAL_ADDRESS lo = {0}, hi, bnd = {0}, hubpa;
@@ -306,6 +363,7 @@ static VOID V3dMmuProbe(PWCHAR log, ULONG stage)
         Append(log, L"hub_int_sts=0x%08lx; ", READ_REGISTER_ULONG((PULONG)(hub + 0x50)));
         if (stage >= 8) {
             BOOLEAN ok = V3dRunNopList(log, hub, data);
+            if (ok && stage >= 9) ok = V3dRunTfu(log, hub, (PUCHAR)data);
             if (!ok) {
                 /* hard stop: request bridge stop + put V3D in reset (Linux power-off order). Next restart re-runs bring-up. */
                 PHYSICAL_ADDRESS pm = {0}, ab = {0}; PUCHAR vpm, vab;
