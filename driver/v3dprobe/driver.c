@@ -223,12 +223,16 @@ static VOID V3dMmuProbe(PWCHAR log)
 {
     PHYSICAL_ADDRESS lo = {0}, hi, bnd = {0}, hubpa;
     PULONG pt; PVOID scratch, data; PUCHAR hub;
-    ULONG i, ctl;
+    ULONG i, ctl, ptBytes = 0;
     hi.QuadPart = 0x3c000000;                       /* stay under 1 GB for the first tests */
     hubpa.QuadPart = V3D_HUB_PA;
     {
-        PHYSICAL_ADDRESS hiPt; hiPt.QuadPart = 0xfc000000ULL;   /* 4 MB contiguous rarely exists below 1 GB */
-        pt = (PULONG)MmAllocateContiguousMemorySpecifyCache(PT_BYTES, lo, hiPt, bnd, MmNonCached);
+        /* full table is 4 MB (4 GB VA) but contiguous 4 MB is rarely free: use 1 MB (1 GB VA), else 64 KB (64 MB VA).
+           Tests only touch GPU VA 0x10000; never let the GPU use a VA beyond ptBytes/4*4096. */
+        PHYSICAL_ADDRESS hiPt; hiPt.QuadPart = 0xfc000000ULL;
+        ptBytes = 1024 * 1024;
+        pt = (PULONG)MmAllocateContiguousMemorySpecifyCache(ptBytes, lo, hiPt, bnd, MmNonCached);
+        if (!pt) { ptBytes = 64 * 1024; pt = (PULONG)MmAllocateContiguousMemorySpecifyCache(ptBytes, lo, hiPt, bnd, MmNonCached); }
     }
     scratch = MmAllocateContiguousMemorySpecifyCache(PAGE_SIZE, lo, hi, bnd, MmNonCached);
     data = MmAllocateContiguousMemorySpecifyCache(DATA_BYTES, lo, hi, bnd, MmNonCached);
@@ -237,7 +241,7 @@ static VOID V3dMmuProbe(PWCHAR log)
         Append(log, L"mmu: alloc/map FAILED pt=%p scr=%p data=%p hub=%p; ", pt, scratch, data, hub);
         goto out;
     }
-    RtlZeroMemory(pt, PT_BYTES); RtlZeroMemory(scratch, PAGE_SIZE); RtlFillMemory(data, DATA_BYTES, 0xA5);
+    RtlZeroMemory(pt, ptBytes); RtlZeroMemory(scratch, PAGE_SIZE); RtlFillMemory(data, DATA_BYTES, 0xA5);
     {
         ULONG64 dpa = MmGetPhysicalAddress(data).QuadPart;
         ULONG64 ppa = MmGetPhysicalAddress(pt).QuadPart;
@@ -245,7 +249,7 @@ static VOID V3dMmuProbe(PWCHAR log)
         for (i = 0; i < DATA_BYTES / PAGE_SIZE; i++)
             pt[(GPU_VA_DATA / PAGE_SIZE) + i] = PTE_WRITEABLE | PTE_VALID | (ULONG)((dpa >> 12) + i);
         KeMemoryBarrier();
-        Append(log, L"mmu: pt_pa=0x%llx scratch_pa=0x%llx data_pa=0x%llx gpu_va=0x%lx; ", ppa, spa, dpa, GPU_VA_DATA);
+        Append(log, L"mmu: pt_bytes=0x%lx pt_pa=0x%llx scratch_pa=0x%llx data_pa=0x%llx gpu_va=0x%lx; ", ptBytes, ppa, spa, dpa, GPU_VA_DATA);
 
         WRITE_REGISTER_ULONG((PULONG)(hub + V3D_MMU_PT_PA_BASE), (ULONG)(ppa >> 12));
         WRITE_REGISTER_ULONG((PULONG)(hub + V3D_MMU_CTL), MMU_CTL_ENABLE | MMU_CTL_PT_INVALID | MMU_CTL_PT_INVALID_ABORT |
