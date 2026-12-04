@@ -26,7 +26,6 @@
 #define IOCTL_V3D_FINI     CTL_CODE(V3D_DEV, 0x803, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_V3D_STATUS   CTL_CODE(V3D_DEV, 0x804, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_V3D_FAULT    CTL_CODE(V3D_DEV, 0x805, METHOD_BUFFERED, FILE_ANY_ACCESS)
-#define IOCTL_V3D_TRYIRQ   CTL_CODE(V3D_DEV, 0x806, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 /* ---------- RPIQ mailbox ---------- */
 #define FILE_DEVICE_RPIQ 2836
@@ -140,16 +139,20 @@ typedef struct _MBX3 { ULONG TotalBuffer, RequestResponse, TagID, ResponseLength
 #define WR(b, o, v) WRITE_REGISTER_ULONG((PULONG)((b) + (o)), (v))
 
 #define LOGCCH 4096
+#define MAXIRQ 4
+/* The DSDT lists GSIV 42 and 74 (looks like SPI numbers without +32). V3D is SPI 73/74 => GIC INTID 105/106. We add them as extra interrupt requirements. */
+#define EXTRA_GSIV_A 105
+#define EXTRA_GSIV_B 106
 
 typedef struct _V3D_CTX {
     WDFDEVICE Device;
     PUCHAR hub, core, pm, rasb;
-    CM_PARTIAL_RESOURCE_DESCRIPTOR irqDesc[2];
+    CM_PARTIAL_RESOURCE_DESCRIPTOR irqDesc[MAXIRQ];
     ULONG nIrq;
-    PKINTERRUPT irqObj[3];
+    PKINTERRUPT irqObj[MAXIRQ];
     KDPC dpc;
     KEVENT evt;
-    volatile LONG hubSts, coreSts, isrCount, isrEntry[3];
+    volatile LONG hubSts, coreSts, isrCount, isrEntry[MAXIRQ];
     volatile LONG irqLive;
     BOOLEAN up;
     PULONG pt; ULONG ptBytes; PVOID scratch; PVOID data;
@@ -160,6 +163,7 @@ WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(V3D_CTX, GetCtx)
 DRIVER_INITIALIZE DriverEntry;
 EVT_WDF_DRIVER_DEVICE_ADD EvtDeviceAdd;
 EVT_WDF_DEVICE_PREPARE_HARDWARE EvtPrepareHardware;
+EVT_WDF_DEVICE_FILTER_RESOURCE_REQUIREMENTS EvtFilterAddReq;
 EVT_WDF_DEVICE_RELEASE_HARDWARE EvtReleaseHardware;
 EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL EvtIoDeviceControl;
 KSERVICE_ROUTINE V3dIsr;
@@ -178,7 +182,7 @@ static VOID Log(PV3D_CTX c, PCWSTR fmt, ...)
 BOOLEAN V3dIsr(PKINTERRUPT Interrupt, PVOID Context)
 {
     PV3D_CTX c = (PV3D_CTX)Context; ULONG h, k;
-    InterlockedIncrement(&c->isrEntry[(Interrupt == c->irqObj[2]) ? 2 : (Interrupt == c->irqObj[1]) ? 1 : 0]);
+    { ULONG k; for (k = 0; k < MAXIRQ; k++) if (Interrupt == c->irqObj[k]) { InterlockedIncrement(&c->isrEntry[k]); break; } }
     if (!c->irqLive) return FALSE;
     h = RD(c->hub, HUB_INT_STS) & HUB_IRQS;
     k = RD(c->core, CTL_INT_STS) & CORE_IRQS;
@@ -494,7 +498,7 @@ static NTSTATUS DoSelftest(PV3D_CTX c)
     Log(c, L"tfu-irq: wait=%s us=%I64d isr=%ld hubSts=%lx coreSts=%lx cvtct %lu->%lu mismatches=%lu/64; ",
         (w == STATUS_SUCCESS) ? L"INTERRUPT" : L"TIMEOUT",
         (t1.QuadPart - t0.QuadPart) * 1000000 / f.QuadPart, c->isrCount, c->hubSts, c->coreSts, TFU_CVTCT(cs0), TFU_CVTCT(cs1), bad);
-    Log(c, L"isrEntry=%ld/%ld; post: hub sts=%08lx msk=%08lx core sts=%08lx msk=%08lx; ", c->isrEntry[0], c->isrEntry[1], RD(c->hub, HUB_INT_STS), RD(c->hub, 0x5c), RD(c->core, CTL_INT_STS), RD(c->core, 0x5c));
+    Log(c, L"isrEntry=%ld/%ld/%ld/%ld; post: hub sts=%08lx msk=%08lx core sts=%08lx msk=%08lx; ", c->isrEntry[0], c->isrEntry[1], c->isrEntry[2], c->isrEntry[3], RD(c->hub, HUB_INT_STS), RD(c->hub, 0x5c), RD(c->core, CTL_INT_STS), RD(c->core, 0x5c));
     if (w != STATUS_SUCCESS || bad || !(c->hubSts & HUB_INT_TFUC)) { Log(c, L"SELFTEST FAIL; "); return STATUS_UNSUCCESSFUL; }
     Log(c, L"SELFTEST PASS; ");
     return STATUS_SUCCESS;
@@ -519,48 +523,6 @@ static NTSTATUS DoFault(PV3D_CTX c)
 }
 
 
-/* Scan helper: connect a temporary handler to an arbitrary GSIV (translated by the HAL), run a TFU job, report. */
-static NTSTATUS DoTryIrq(PV3D_CTX c, ULONG gsiv)
-{
-    ULONG vec, irql = 0; KAFFINITY aff = 0; IO_CONNECT_INTERRUPT_PARAMETERS p; NTSTATUS st; LARGE_INTEGER to; NTSTATUS w;
-    PULONG src; ULONG x;
-    if (!c->up) { Log(c, L"not up; "); return STATUS_DEVICE_NOT_READY; }
-    vec = HalGetInterruptVector(InterruptBus, 0, gsiv, gsiv, (PKIRQL)&irql, &aff);
-    Log(c, L"gsiv=%lu -> vec=%lu irql=%lu aff=%llx; ", gsiv, vec, irql, (ULONG64)aff);
-    if (!vec) return STATUS_NOT_FOUND;
-    RtlZeroMemory(&p, sizeof p);
-    p.Version = CONNECT_FULLY_SPECIFIED;
-    p.FullySpecified.PhysicalDeviceObject = WdfDeviceWdmGetPhysicalDevice(c->Device);
-    p.FullySpecified.InterruptObject = &c->irqObj[2];
-    p.FullySpecified.ServiceRoutine = V3dIsr;
-    p.FullySpecified.ServiceContext = c;
-    p.FullySpecified.SynchronizeIrql = (KIRQL)irql;
-    p.FullySpecified.ShareVector = TRUE;
-    p.FullySpecified.Vector = vec;
-    p.FullySpecified.Irql = (KIRQL)irql;
-    p.FullySpecified.InterruptMode = LevelSensitive;
-    p.FullySpecified.ProcessorEnableMask = aff;
-    st = IoConnectInterruptEx(&p);
-    if (!NT_SUCCESS(st)) { Log(c, L"connect failed 0x%08lx; ", st); c->irqObj[2] = NULL; return st; }
-    src = (PULONG)c->data; for (x = 0; x < 64; x++) src[x] = 0x3f800000UL + x;
-    RtlFillMemory((PUCHAR)c->data + (TFU_DST_VA - GPU_VA_DATA), 256, 0xA5); KeMemoryBarrier();
-    c->hubSts = 0; c->coreSts = 0; c->isrEntry[2] = 0; KeClearEvent(&c->evt);
-    WR(c->hub, HUB_INT_CLR, 0xffffffff);
-    TfuSubmit(c, (ULONG)TFU_SRC_VA, (ULONG)TFU_DST_VA, TRUE);
-    to.QuadPart = -500000LL;
-    w = KeWaitForSingleObject(&c->evt, Executive, KernelMode, FALSE, &to);
-    Log(c, L"entries=%ld wait=%s hubSts=%lx; ", c->isrEntry[2], (w == STATUS_SUCCESS) ? L"INTERRUPT" : L"timeout", c->hubSts);
-    p.Version = CONNECT_FULLY_SPECIFIED;
-    {
-        IO_DISCONNECT_INTERRUPT_PARAMETERS d; RtlZeroMemory(&d, sizeof d);
-        d.Version = CONNECT_FULLY_SPECIFIED; d.ConnectionContext.InterruptObject = c->irqObj[2];
-        c->irqLive = 0; IoDisconnectInterruptEx(&d); c->irqObj[2] = NULL; KeFlushQueuedDpcs();
-    }
-    WR(c->hub, HUB_INT_CLR, 0xffffffff);
-    IrqProgram(c);
-    return STATUS_SUCCESS;
-}
-
 /* ---------- WDF plumbing ---------- */
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
 {
@@ -577,6 +539,7 @@ NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     UNREFERENCED_PARAMETER(Driver);
     WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&pnp);
     pnp.EvtDevicePrepareHardware = EvtPrepareHardware;
+    pnp.EvtDeviceFilterAddResourceRequirements = EvtFilterAddReq;
     pnp.EvtDeviceReleaseHardware = EvtReleaseHardware;
     WdfDeviceInitSetPnpPowerEventCallbacks(DeviceInit, &pnp);
     { DECLARE_CONST_UNICODE_STRING(sddl, L"D:P(A;;GA;;;SY)(A;;GA;;;BA)"); WdfDeviceInitAssignSDDLString(DeviceInit, &sddl); }
@@ -597,6 +560,23 @@ NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     return WdfIoQueueCreate(dev, &qc, WDF_NO_OBJECT_ATTRIBUTES, &q);
 }
 
+NTSTATUS EvtFilterAddReq(WDFDEVICE Device, WDFIORESREQLIST ReqList)
+{
+    WDFIORESLIST rl; IO_RESOURCE_DESCRIPTOR d; ULONG gs[2] = { EXTRA_GSIV_A, EXTRA_GSIV_B }, i; NTSTATUS st;
+    UNREFERENCED_PARAMETER(Device);
+    if (WdfIoResourceRequirementsListGetCount(ReqList) == 0) return STATUS_SUCCESS;
+    rl = WdfIoResourceRequirementsListGetIoResList(ReqList, 0);
+    for (i = 0; i < 2; i++) {
+        RtlZeroMemory(&d, sizeof d);
+        d.Option = 0; d.Type = CmResourceTypeInterrupt; d.ShareDisposition = CmResourceShareShared;
+        d.Flags = CM_RESOURCE_INTERRUPT_LEVEL_SENSITIVE;
+        d.u.Interrupt.MinimumVector = gs[i]; d.u.Interrupt.MaximumVector = gs[i];
+        st = WdfIoResourceListAppendDescriptor(rl, &d);
+        if (!NT_SUCCESS(st)) return st;
+    }
+    return STATUS_SUCCESS;
+}
+
 /* Prepare hardware only maps registers and remembers the interrupt descriptors. It does NOT touch the GPU. */
 NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESLIST Translated)
 {
@@ -606,7 +586,7 @@ NTSTATUS EvtPrepareHardware(WDFDEVICE Device, WDFCMRESLIST Raw, WDFCMRESLIST Tra
     c->nIrq = 0;
     for (i = 0; i < n; i++) {
         PCM_PARTIAL_RESOURCE_DESCRIPTOR d = WdfCmResourceListGetDescriptor(Translated, i);
-        if (d->Type == CmResourceTypeInterrupt && c->nIrq < 2) c->irqDesc[c->nIrq++] = *d;
+        if (d->Type == CmResourceTypeInterrupt && c->nIrq < MAXIRQ) c->irqDesc[c->nIrq++] = *d;
     }
     pa.QuadPart = HUB_PA;  c->hub  = (PUCHAR)MmMapIoSpaceEx(pa, HUB_LEN,  PAGE_READWRITE | PAGE_NOCACHE);
     pa.QuadPart = CORE_PA; c->core = (PUCHAR)MmMapIoSpaceEx(pa, CORE_LEN, PAGE_READWRITE | PAGE_NOCACHE);
@@ -639,10 +619,6 @@ VOID EvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request, size_t OutLen, size_
     case IOCTL_V3D_SELFTEST: st = DoSelftest(c); break;
     case IOCTL_V3D_FAULT:    st = DoFault(c); break;
     case IOCTL_V3D_RESET:    st = DoReset(c); break;
-    case IOCTL_V3D_TRYIRQ: {
-        PULONG in = NULL; size_t il = 0;
-        if (NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof(ULONG), (PVOID *)&in, &il))) st = DoTryIrq(c, *in);
-        break; }
     case IOCTL_V3D_FINI:     DoFini(c); st = STATUS_SUCCESS; break;
     case IOCTL_V3D_STATUS:
         Log(c, L"up=%d nIrq=%lu hub=%p; ", c->up, c->nIrq, c->hub);
