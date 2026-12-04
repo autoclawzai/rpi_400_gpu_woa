@@ -54,3 +54,11 @@ Still open for phase 3C/4: interrupts (everything so far is polled), a GPU reset
 - **Interrupts NOT delivered**: V3D raises hub INT_STS.TFUC (0x2, unmasked) but our ISR never runs on either ACPI IRQ (GSIV 42 / 74, shown as vec 2048 / 2817). The DSDT values look like SPI numbers without +32 (real V3D is probably SPI 74 = INTID 106). Tried adding GSIV 105/106 via FDO `EvtDeviceFilterAddResourceRequirements`: the device still got only 2 interrupts. `HalGetInterruptVector` does not exist on ARM64. Completion is detected by polling INT_STS for now.
 - Fault test: unmapped VA 0x800000 does not fault because MMU ILLEGAL_ADDR redirects invalid accesses to the scratch page (expected with MMU_ILLEGAL_ENABLE); to test faults later, disable that redirect.
 - Open: interrupt routing (options: fix DSDT/ACPI override, GIC access, or keep polling + timer), 4 MB table at boot, shader/CSD path.
+
+## Phase 4A (2026-12-04) - buffer objects from user mode (driver v2.1.1.0)
+New IOCTLs (binary, admin only): BO_CREATE (0x810), BO_MAP (0x811), BO_FREE (0x812), TFU (0x813, polled). `tools/pi/v3dbo-test.ps1` drives them from PowerShell.
+- BO = non-contiguous pages (`MmAllocatePagesForMdlEx`, below 1 GB, non-cached) mapped into the GPU page table at a bump/bitmap VA (from 1 MB up, 1 GB VA total with the 1 MB table) and into the caller's user space (`MmMapLockedPagesSpecifyCache`, NX). Free refuses while mapped in another process (never free pages that are still user-mapped).
+- Result: create/map/write from user mode/free all work, GPU reads user-written data through the MMU and writes back, no crash/hang. Ethernet stayed up, no reboot.
+- Bug found: METHOD_BUFFERED input and output share one buffer, zeroing the output erased the input (fixed: copy input first).
+- TFU on bigger images (64x16 R32F raster -> LINEARTILE): the 16x4 case is right, but at 64x16 only 896 of 1024 dwords land (overlaps) and the utile order is not simple row-major, so my IOS/layout assumption for multi-row images is wrong. With a 4 KB dst buffer the job also raised MMU WRV (0x20) because it writes past 4 KB. Open: fix IOS/IOA encoding from Mesa `v3d_tfu`/v3dv `tfu` code. Not needed for the first Vulkan compute path.
+- Next (Phase 4B): compute shader (CSD) dispatch on BO memory, which is the core of v3dv/Vulkan.
