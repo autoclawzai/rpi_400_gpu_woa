@@ -433,6 +433,7 @@ static NTSTATUS DoInit(PV3D_CTX c)
     return STATUS_SUCCESS;
 }
 
+static VOID BoFreeAll(PV3D_CTX c);
 static VOID DoFini(PV3D_CTX c)
 {
     BoFreeAll(c);
