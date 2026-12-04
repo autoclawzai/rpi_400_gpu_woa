@@ -493,6 +493,7 @@ static NTSTATUS DoSelftest(PV3D_CTX c)
     Log(c, L"tfu-irq: wait=%s us=%I64d isr=%ld hubSts=%lx coreSts=%lx cvtct %lu->%lu mismatches=%lu/64; ",
         (w == STATUS_SUCCESS) ? L"INTERRUPT" : L"TIMEOUT",
         (t1.QuadPart - t0.QuadPart) * 1000000 / f.QuadPart, c->isrCount, c->hubSts, c->coreSts, TFU_CVTCT(cs0), TFU_CVTCT(cs1), bad);
+    Log(c, L"post: hub sts=%08lx msk=%08lx core sts=%08lx msk=%08lx; ", RD(c->hub, HUB_INT_STS), RD(c->hub, 0x5c), RD(c->core, CTL_INT_STS), RD(c->core, 0x5c));
     if (w != STATUS_SUCCESS || bad || !(c->hubSts & HUB_INT_TFUC)) { Log(c, L"SELFTEST FAIL; "); return STATUS_UNSUCCESSFUL; }
     Log(c, L"SELFTEST PASS; ");
     return STATUS_SUCCESS;
@@ -597,6 +598,8 @@ VOID EvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request, size_t OutLen, size_
     case IOCTL_V3D_FINI:     DoFini(c); st = STATUS_SUCCESS; break;
     case IOCTL_V3D_STATUS:
         Log(c, L"up=%d nIrq=%lu hub=%p; ", c->up, c->nIrq, c->hub);
+        { ULONG i; for (i = 0; i < c->nIrq; i++) Log(c, L"irq%lu vec=%lu lvl=%lu aff=%llx flags=%x share=%d conn=%p; ", i, c->irqDesc[i].u.Interrupt.Vector, c->irqDesc[i].u.Interrupt.Level, (ULONG64)c->irqDesc[i].u.Interrupt.Affinity, c->irqDesc[i].Flags, c->irqDesc[i].ShareDisposition, c->irqObj[i]); }
+        if (c->up) Log(c, L"hub sts=%08lx msk=%08lx core sts=%08lx msk=%08lx; ", RD(c->hub, HUB_INT_STS), RD(c->hub, 0x5c), RD(c->core, CTL_INT_STS), RD(c->core, 0x5c));
         st = STATUS_SUCCESS; break;
     }
     if (OutLen >= sizeof(WCHAR) && NT_SUCCESS(WdfRequestRetrieveOutputBuffer(Request, sizeof(WCHAR), &out, &got))) {
