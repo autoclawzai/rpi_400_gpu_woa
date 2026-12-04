@@ -29,6 +29,7 @@
 #define IOCTL_V3D_BO_MAP    CTL_CODE(V3D_DEV, 0x811, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_V3D_BO_FREE   CTL_CODE(V3D_DEV, 0x812, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_V3D_TFU       CTL_CODE(V3D_DEV, 0x813, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_V3D_CSD       CTL_CODE(V3D_DEV, 0x814, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_V3D_FAULT    CTL_CODE(V3D_DEV, 0x805, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 /* ---------- RPIQ mailbox ---------- */
@@ -115,6 +116,13 @@ typedef struct _MBX3 { ULONG TotalBuffer, RequestResponse, TagID, ResponseLength
 #define PTE_WRITEABLE (1UL << 29)
 #define PTE_VALID (1UL << 28)
 
+#define CSD_STATUS 0x900
+#define CSD_CFG(n) (0x904 + 4 * (n))
+#define CTL_SLCACTL 0x24
+#define CTL_L2TCACTL 0x30
+#define L2TCACTL_TMUWCF (1UL << 8)
+#define L2TCACTL_L2TFLS 1UL
+#define L2TCACTL_FLM_CLEAN (2UL << 1)
 #define TFU_CS 0x400
 #define TFU_ICFG 0x408
 #define TFU_IIA 0x40c
@@ -152,6 +160,8 @@ typedef struct _BO_CREATE_OUT { ULONG status, handle, gpuVa, size; } BO_CREATE_O
 typedef struct _BO_MAP_OUT { ULONG status; ULONG64 userVa; } BO_MAP_OUT;
 typedef struct _BO_H_IN { ULONG handle; } BO_H_IN;
 typedef struct _TFU_IN { ULONG srcVa, dstVa, width, height, timeoutMs; } TFU_IN;
+typedef struct _CSD_IN { ULONG cfg[7]; ULONG timeoutMs; } CSD_IN;
+typedef struct _CSD_OUT { ULONG status, csdStatus0, csdStatus1, coreSts, usec; } CSD_OUT;
 typedef struct _TFU_OUT { ULONG status, cvtct0, cvtct1, hubSts, usec; } TFU_OUT;
 #pragma pack(pop)
 #define MAXIRQ 4
@@ -654,6 +664,39 @@ static NTSTATUS TfuRun(PV3D_CTX c, TFU_IN *in, TFU_OUT *o)
     return STATUS_SUCCESS;
 }
 
+
+static VOID L2tWait(PV3D_CTX c) { ULONG i; for (i = 0; i < 10000 && (RD(c->core, CTL_L2TCACTL) & (L2TCACTL_L2TFLS | L2TCACTL_TMUWCF)); i++) KeStallExecutionProcessor(10); }
+
+/* polled compute dispatch; cfg[] is the same layout as drm_v3d_submit_csd.cfg */
+static NTSTATUS CsdRun(PV3D_CTX c, CSD_IN *in, CSD_OUT *o)
+{
+    ULONG i, ms; LARGE_INTEGER t0, t1, f; BOOLEAN done = FALSE;
+    if (!c->up) return STATUS_DEVICE_NOT_READY;
+    if (!(in->cfg[0] >> 16) || !(in->cfg[1] >> 16) || !(in->cfg[2] >> 16)) return STATUS_INVALID_PARAMETER;
+    ms = in->timeoutMs ? in->timeoutMs : 500; if (ms > 5000) ms = 5000;
+    /* invalidate caches (outside in): L2T flush, then slice caches */
+    WR(c->core, CTL_L2TCACTL, L2TCACTL_L2TFLS); L2tWait(c);
+    WR(c->core, CTL_SLCACTL, 0x0f0f0f0fUL);
+    WR(c->core, CTL_INT_CLR, INT_CSDDONE);
+    o->csdStatus0 = RD(c->core, CSD_STATUS);
+    t0 = KeQueryPerformanceCounter(&f);
+    for (i = 1; i < 7; i++) WR(c->core, CSD_CFG(i), in->cfg[i]);
+    KeMemoryBarrier();
+    WR(c->core, CSD_CFG(0), in->cfg[0]);                 /* queues the dispatch */
+    for (i = 0; i < ms * 100; i++) { if (RD(c->core, CTL_INT_STS) & INT_CSDDONE) { done = TRUE; break; } KeStallExecutionProcessor(10); }
+    t1 = KeQueryPerformanceCounter(NULL);
+    o->usec = (ULONG)((t1.QuadPart - t0.QuadPart) * 1000000 / f.QuadPart);
+    o->csdStatus1 = RD(c->core, CSD_STATUS);
+    o->coreSts = RD(c->core, CTL_INT_STS);
+    WR(c->core, CTL_INT_CLR, 0xffffffff);
+    if (!done) return STATUS_IO_TIMEOUT;
+    /* make shader writes visible: TMU write-combiner flush + L2T clean */
+    WR(c->core, CTL_L2TCACTL, L2TCACTL_TMUWCF); L2tWait(c);
+    WR(c->core, CTL_L2TCACTL, L2TCACTL_L2TFLS | L2TCACTL_FLM_CLEAN); L2tWait(c);
+    KeMemoryBarrier();
+    return STATUS_SUCCESS;
+}
+
 /* binary IOCTLs; returns TRUE if handled */
 static BOOLEAN HandleBin(PV3D_CTX c, WDFREQUEST Request, ULONG Code)
 {
@@ -679,6 +722,11 @@ static BOOLEAN HandleBin(PV3D_CTX c, WDFREQUEST Request, ULONG Code)
         TFU_OUT *o; TFU_IN *i;
         if (!NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof *i, &in, &il)) || !NT_SUCCESS(WdfRequestRetrieveOutputBuffer(Request, sizeof *o, &out, &ol))) break;
         i = in; o = out; { TFU_IN cp = *i; RtlZeroMemory(o, sizeof *o); o->status = TfuRun(c, &cp, o); }
+        WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, sizeof *o); return TRUE; }
+    case IOCTL_V3D_CSD: {
+        CSD_OUT *o; CSD_IN *i;
+        if (!NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof *i, &in, &il)) || !NT_SUCCESS(WdfRequestRetrieveOutputBuffer(Request, sizeof *o, &out, &ol))) break;
+        i = in; o = out; { CSD_IN cp = *i; RtlZeroMemory(o, sizeof *o); o->status = CsdRun(c, &cp, o); }
         WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, sizeof *o); return TRUE; }
     default: return FALSE;
     }
