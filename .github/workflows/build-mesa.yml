@@ -46,17 +46,26 @@ jobs:
           Set-Location mesa
           meson setup build --buildtype=release -Dgallium-drivers= -Dvulkan-drivers=broadcom -Dplatforms=windows -Dllvm=disabled -Dglx=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled -Dopengl=false -Dgbm=disabled -Dvideo-codecs= -Dbuild-tests=false -Dlibunwind=disabled -Dvalgrind=disabled 2>&1 | Tee-Object ..\meson-configure.txt
           Write-Host "meson setup exit $LASTEXITCODE"
-      - name: Build targets
-        if: ${{ inputs.target != '' }}
+      - name: Build
         shell: pwsh
+        continue-on-error: true
         run: |
           Set-Location mesa
-          meson compile -C build ${{ inputs.target }} 2>&1 | Tee-Object ..\meson-build.txt
+          meson compile -C build -k 0 ${{ inputs.target }} 2>&1 | Tee-Object ..\meson-build.txt
+          Write-Host "meson compile exit $LASTEXITCODE"
+      - name: Collect
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force out | Out-Null
+          Get-ChildItem mesa\build -Recurse -Include *.dll,*.json,*.lib -ErrorAction SilentlyContinue | ? { $_.FullName -match 'broadcom|vulkan|icd' } | % { Copy-Item $_.FullName out -Force; Write-Host "collected $($_.Name)" }
+          (Select-String -Path meson-build.txt -Pattern 'error' -SimpleMatch -ErrorAction SilentlyContinue | Select -First 60 | % { $_.Line }) | Out-File out\first-errors.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: mesa-logs
           path: |
+            out/*
             meson-configure.txt
             meson-build.txt
             mesa/build/meson-logs/meson-log.txt
