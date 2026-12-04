@@ -39,6 +39,14 @@ jobs:
           git clone --depth 1 --branch $ref $url mesa
           "MESA_REF=$ref" | Out-File -Append $env:GITHUB_ENV
           Get-ChildItem patches\mesa -Filter *.patch -ErrorAction SilentlyContinue | % { git -C mesa apply --whitespace=nowarn $_.FullName; Write-Host "applied $($_.Name)" }
+      - name: Scan Linux-only API use in broadcom code
+        shell: pwsh
+        run: |
+          Set-Location mesa
+          Write-Host '--- drm* function calls (unique) in src/broadcom + src/vulkan/wsi/runtime'
+          Get-ChildItem src\broadcom -Recurse -Include *.c,*.h | Select-String -Pattern '\b(drm[A-Z]\w+|ioctl|mmap|munmap|mremap|syncobj\w*|drmSyncobj\w+|DRM_IOCTL_\w+|DRM_V3D_\w+|DRM_RENDER\w+)\b' -AllMatches | % { $_.Matches.Value } | Group-Object | Sort-Object Count -Descending | % { "{0,5} {1}" -f $_.Count, $_.Name }
+          Write-Host '--- includes of linux/posix headers in src/broadcom'
+          Get-ChildItem src\broadcom -Recurse -Include *.c,*.h | Select-String -Pattern '#\s*include\s*[<"](sys/|unistd|poll|fcntl|xf86drm|drm|libdrm|linux/|dirent|pthread)[^>"]*' | % { "{0}: {1}" -f ($_.Path -replace '.*mesa\\',''), $_.Line.Trim() }
       - name: Configure (broadcom vulkan, windows)
         shell: pwsh
         continue-on-error: true
@@ -47,6 +55,7 @@ jobs:
           meson setup build --buildtype=release -Dgallium-drivers= -Dvulkan-drivers=broadcom -Dplatforms=windows -Dllvm=disabled -Dglx=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled -Dopengl=false -Dgbm=disabled -Dvideo-codecs= -Dbuild-tests=false -Dlibunwind=disabled -Dvalgrind=disabled 2>&1 | Tee-Object ..\meson-configure.txt
           Write-Host "meson setup exit $LASTEXITCODE"
       - name: Build
+        if: false
         shell: pwsh
         continue-on-error: true
         run: |
