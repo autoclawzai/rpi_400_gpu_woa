@@ -182,7 +182,7 @@ static VOID Log(PV3D_CTX c, PCWSTR fmt, ...)
 BOOLEAN V3dIsr(PKINTERRUPT Interrupt, PVOID Context)
 {
     PV3D_CTX c = (PV3D_CTX)Context; ULONG h, k;
-    { ULONG k; for (k = 0; k < MAXIRQ; k++) if (Interrupt == c->irqObj[k]) { InterlockedIncrement(&c->isrEntry[k]); break; } }
+    { ULONG q; for (q = 0; q < MAXIRQ; q++) if (Interrupt == c->irqObj[q]) { InterlockedIncrement(&c->isrEntry[q]); break; } }
     if (!c->irqLive) return FALSE;
     h = RD(c->hub, HUB_INT_STS) & HUB_IRQS;
     k = RD(c->core, CTL_INT_STS) & CORE_IRQS;
@@ -539,9 +539,9 @@ NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     UNREFERENCED_PARAMETER(Driver);
     WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&pnp);
     pnp.EvtDevicePrepareHardware = EvtPrepareHardware;
-    pnp.EvtDeviceFilterAddResourceRequirements = EvtFilterAddReq;
     pnp.EvtDeviceReleaseHardware = EvtReleaseHardware;
     WdfDeviceInitSetPnpPowerEventCallbacks(DeviceInit, &pnp);
+    { WDF_FDO_EVENT_CALLBACKS fdo; WDF_FDO_EVENT_CALLBACKS_INIT(&fdo); fdo.EvtDeviceFilterAddResourceRequirements = EvtFilterAddReq; WdfFdoInitSetEventCallbacks(DeviceInit, &fdo); }
     { DECLARE_CONST_UNICODE_STRING(sddl, L"D:P(A;;GA;;;SY)(A;;GA;;;BA)"); WdfDeviceInitAssignSDDLString(DeviceInit, &sddl); }
     { DECLARE_CONST_UNICODE_STRING(nm, L"\\Device\\V3DGpu"); st = WdfDeviceInitAssignName(DeviceInit, &nm); if (!NT_SUCCESS(st)) return st; }
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attr, V3D_CTX);
