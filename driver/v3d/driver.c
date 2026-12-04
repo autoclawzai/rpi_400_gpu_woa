@@ -25,6 +25,10 @@
 #define IOCTL_V3D_RESET    CTL_CODE(V3D_DEV, 0x802, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_V3D_FINI     CTL_CODE(V3D_DEV, 0x803, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_V3D_STATUS   CTL_CODE(V3D_DEV, 0x804, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_V3D_BO_CREATE CTL_CODE(V3D_DEV, 0x810, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_V3D_BO_MAP    CTL_CODE(V3D_DEV, 0x811, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_V3D_BO_FREE   CTL_CODE(V3D_DEV, 0x812, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_V3D_TFU       CTL_CODE(V3D_DEV, 0x813, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_V3D_FAULT    CTL_CODE(V3D_DEV, 0x805, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 /* ---------- RPIQ mailbox ---------- */
@@ -139,6 +143,17 @@ typedef struct _MBX3 { ULONG TotalBuffer, RequestResponse, TagID, ResponseLength
 #define WR(b, o, v) WRITE_REGISTER_ULONG((PULONG)((b) + (o)), (v))
 
 #define LOGCCH 4096
+#define MAXBO 64
+#define VA_FIRST_PAGE 0x100     /* 1 MB; below it: fixed selftest region */
+typedef struct _V3D_BO { BOOLEAN used; PMDL mdl; ULONG va, pages; PVOID uva; PEPROCESS owner; } V3D_BO;
+#pragma pack(push, 4)
+typedef struct _BO_CREATE_IN { ULONG size; } BO_CREATE_IN;
+typedef struct _BO_CREATE_OUT { ULONG status, handle, gpuVa, size; } BO_CREATE_OUT;
+typedef struct _BO_MAP_OUT { ULONG status; ULONG64 userVa; } BO_MAP_OUT;
+typedef struct _BO_H_IN { ULONG handle; } BO_H_IN;
+typedef struct _TFU_IN { ULONG srcVa, dstVa, width, height, timeoutMs; } TFU_IN;
+typedef struct _TFU_OUT { ULONG status, cvtct0, cvtct1, hubSts, usec; } TFU_OUT;
+#pragma pack(pop)
 #define MAXIRQ 4
 /* The DSDT lists GSIV 42 and 74 (looks like SPI numbers without +32). V3D is SPI 73/74 => GIC INTID 105/106. We add them as extra interrupt requirements. */
 #define EXTRA_GSIV_A 105
@@ -157,6 +172,7 @@ typedef struct _V3D_CTX {
     BOOLEAN up;
     PULONG pt; ULONG ptBytes; PVOID scratch; PVOID data;
     PWCHAR log;
+    V3D_BO bo[MAXBO]; PULONG vaMap; ULONG vaPages;
 } V3D_CTX, *PV3D_CTX;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(V3D_CTX, GetCtx)
 
@@ -382,6 +398,9 @@ static BOOLEAN AllocMemory(PV3D_CTX c)
     c->scratch = MmAllocateContiguousMemorySpecifyCache(PAGE_SIZE, lo, hi, bnd, MmNonCached);
     c->data = MmAllocateContiguousMemorySpecifyCache(DATA_BYTES, lo, hi, bnd, MmNonCached);
     if (!c->pt || !c->scratch || !c->data) return FALSE;
+    c->vaPages = c->ptBytes / sizeof(ULONG);
+    c->vaMap = (PULONG)ExAllocatePool2(POOL_FLAG_NON_PAGED, (c->vaPages + 31) / 8, 'd3vV');
+    if (!c->vaMap) return FALSE;
     RtlZeroMemory(c->pt, c->ptBytes); RtlZeroMemory(c->scratch, PAGE_SIZE); RtlFillMemory(c->data, DATA_BYTES, 0xA5);
     dpa = MmGetPhysicalAddress(c->data).QuadPart;
     for (i = 0; i < DATA_BYTES / PAGE_SIZE; i++) c->pt[(GPU_VA_DATA / PAGE_SIZE) + i] = PTE_WRITEABLE | PTE_VALID | (ULONG)((dpa >> 12) + i);
@@ -392,6 +411,7 @@ static BOOLEAN AllocMemory(PV3D_CTX c)
 
 static VOID FreeMemory(PV3D_CTX c)
 {
+    if (c->vaMap) { ExFreePool(c->vaMap); c->vaMap = NULL; }
     if (c->pt) MmFreeContiguousMemory(c->pt);
     if (c->scratch) MmFreeContiguousMemory(c->scratch);
     if (c->data) MmFreeContiguousMemory(c->data);
@@ -415,6 +435,7 @@ static NTSTATUS DoInit(PV3D_CTX c)
 
 static VOID DoFini(PV3D_CTX c)
 {
+    BoFreeAll(c);
     IrqMaskAll(c);
     DisconnectIrqs(c);
     if (c->hub && c->up) { WR(c->hub, MMU_CTL, 0); WR(c->hub, MMUC_CONTROL, 0); }
@@ -533,6 +554,137 @@ static NTSTATUS DoFault(PV3D_CTX c)
 }
 
 
+
+/* ---------- buffer objects (Phase 4A) ---------- */
+static VOID MmuFlush(PV3D_CTX c)
+{
+    ULONG i, ctl = RD(c->hub, MMU_CTL);
+    WR(c->hub, MMU_CTL, ctl | MMU_CTL_TLB_CLEAR);
+    WR(c->hub, MMUC_CONTROL, MMUC_FLUSH | MMUC_ENABLE);
+    for (i = 0; i < 1000 && ((RD(c->hub, MMU_CTL) & MMU_CTL_TLB_CLEARING) || (RD(c->hub, MMUC_CONTROL) & MMUC_FLUSHING)); i++) KeStallExecutionProcessor(1);
+}
+static ULONG VaAlloc(PV3D_CTX c, ULONG pages)
+{
+    ULONG limit = c->ptBytes / sizeof(ULONG), start = 0, run = 0, i;
+    if (!c->vaMap) return 0;
+    for (i = VA_FIRST_PAGE; i < limit; i++) {
+        if (c->vaMap[i / 32] & (1UL << (i % 32))) { run = 0; continue; }
+        if (run == 0) start = i;
+        if (++run == pages) { ULONG k; for (k = start; k < start + pages; k++) c->vaMap[k / 32] |= (1UL << (k % 32)); return start; }
+    }
+    return 0;
+}
+static VOID VaFree(PV3D_CTX c, ULONG page, ULONG pages)
+{ ULONG k; for (k = page; k < page + pages; k++) c->vaMap[k / 32] &= ~(1UL << (k % 32)); }
+
+static NTSTATUS BoCreate(PV3D_CTX c, ULONG size, BO_CREATE_OUT *o)
+{
+    PHYSICAL_ADDRESS lo = {0}, hi, skip = {0}; PMDL mdl; ULONG pages, h, va, i; PPFN_NUMBER pfn;
+    if (!c->up) return STATUS_DEVICE_NOT_READY;
+    if (!size || size > 64 * 1024 * 1024) return STATUS_INVALID_PARAMETER;
+    pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+    for (h = 0; h < MAXBO && c->bo[h].used; h++);
+    if (h == MAXBO) return STATUS_INSUFFICIENT_RESOURCES;
+    hi.QuadPart = 0x3c000000;
+    mdl = MmAllocatePagesForMdlEx(lo, hi, skip, (SIZE_T)pages * PAGE_SIZE, MmNonCached, MM_ALLOCATE_FULLY_REQUIRED);
+    if (!mdl) return STATUS_INSUFFICIENT_RESOURCES;
+    va = VaAlloc(c, pages);
+    if (!va) { MmFreePagesFromMdl(mdl); ExFreePool(mdl); return STATUS_INSUFFICIENT_RESOURCES; }
+    pfn = MmGetMdlPfnArray(mdl);
+    for (i = 0; i < pages; i++) c->pt[va + i] = PTE_WRITEABLE | PTE_VALID | (ULONG)pfn[i];
+    KeMemoryBarrier();
+    MmuFlush(c);
+    c->bo[h].used = TRUE; c->bo[h].mdl = mdl; c->bo[h].va = va; c->bo[h].pages = pages; c->bo[h].uva = NULL; c->bo[h].owner = NULL;
+    o->handle = h + 1; o->gpuVa = va * PAGE_SIZE; o->size = pages * PAGE_SIZE;
+    return STATUS_SUCCESS;
+}
+static NTSTATUS BoMap(PV3D_CTX c, ULONG handle, ULONG64 *uva)
+{
+    V3D_BO *b; PVOID m;
+    if (!handle || handle > MAXBO || !c->bo[handle - 1].used) return STATUS_INVALID_HANDLE;
+    b = &c->bo[handle - 1];
+    if (b->uva) { if (b->owner != PsGetCurrentProcess()) return STATUS_DEVICE_BUSY; *uva = (ULONG64)b->uva; return STATUS_SUCCESS; }
+    __try { m = MmMapLockedPagesSpecifyCache(b->mdl, UserMode, MmNonCached, NULL, FALSE, NormalPagePriority | MdlMappingNoExecute); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { m = NULL; }
+    if (!m) return STATUS_INSUFFICIENT_RESOURCES;
+    b->uva = m; b->owner = PsGetCurrentProcess(); *uva = (ULONG64)m;
+    return STATUS_SUCCESS;
+}
+static NTSTATUS BoFreeOne(PV3D_CTX c, ULONG idx, BOOLEAN force)
+{
+    V3D_BO *b = &c->bo[idx]; ULONG i;
+    if (!b->used) return STATUS_INVALID_HANDLE;
+    if (b->uva) {
+        if (b->owner != PsGetCurrentProcess()) return STATUS_DEVICE_BUSY;   /* never free pages still mapped in another process */
+        MmUnmapLockedPages(b->uva, b->mdl); b->uva = NULL;
+    }
+    if (c->pt) { for (i = 0; i < b->pages; i++) c->pt[b->va + i] = 0; KeMemoryBarrier(); if (c->up) MmuFlush(c); }
+    VaFree(c, b->va, b->pages);
+    MmFreePagesFromMdl(b->mdl); ExFreePool(b->mdl);
+    RtlZeroMemory(b, sizeof *b);
+    UNREFERENCED_PARAMETER(force);
+    return STATUS_SUCCESS;
+}
+static VOID BoFreeAll(PV3D_CTX c)
+{ ULONG i; for (i = 0; i < MAXBO; i++) if (c->bo[i].used) BoFreeOne(c, i, TRUE); }
+
+/* polled TFU job on arbitrary VAs, R32F raster -> LINEARTILE */
+static NTSTATUS TfuRun(PV3D_CTX c, TFU_IN *in, TFU_OUT *o)
+{
+    ULONG i, cs0, ms; LARGE_INTEGER t0, t1, f;
+    if (!c->up) return STATUS_DEVICE_NOT_READY;
+    if ((in->width & 3) || (in->height & 3) || !in->width || !in->height || in->width > 4096 || in->height > 4096) return STATUS_INVALID_PARAMETER;
+    ms = in->timeoutMs ? in->timeoutMs : 200; if (ms > 5000) ms = 5000;
+    cs0 = RD(c->hub, TFU_CS);
+    WR(c->hub, HUB_INT_CLR, HUB_INT_TFUC);
+    t0 = KeQueryPerformanceCounter(&f);
+    WR(c->hub, TFU_IIA, in->srcVa); WR(c->hub, TFU_IIS, in->width); WR(c->hub, TFU_ICA, 0); WR(c->hub, TFU_IUA, 0);
+    WR(c->hub, TFU_IOA, in->dstVa | (TFU_IOA_LINEARTILE << TFU_IOA_FORMAT_SHIFT));
+    WR(c->hub, TFU_IOS, (in->height << 16) | in->width);
+    for (i = 0; i < 4; i++) WR(c->hub, TFU_COEF0 + 4 * i, 0);
+    WR(c->hub, TFU_ICFG, (TEX_FMT_R32F << TFU_ICFG_TTYPE_SHIFT));
+    for (i = 0; i < ms * 100; i++) { if (TFU_CVTCT(RD(c->hub, TFU_CS)) != TFU_CVTCT(cs0)) break; KeStallExecutionProcessor(10); }
+    t1 = KeQueryPerformanceCounter(NULL);
+    o->cvtct0 = TFU_CVTCT(cs0); o->cvtct1 = TFU_CVTCT(RD(c->hub, TFU_CS));
+    o->hubSts = RD(c->hub, HUB_INT_STS); o->usec = (ULONG)((t1.QuadPart - t0.QuadPart) * 1000000 / f.QuadPart);
+    WR(c->hub, HUB_INT_CLR, 0xffffffff);
+    KeMemoryBarrier();
+    if (o->cvtct0 == o->cvtct1) { WR(c->hub, TFU_CS, TFU_CS_TFURST); return STATUS_IO_TIMEOUT; }
+    return STATUS_SUCCESS;
+}
+
+/* binary IOCTLs; returns TRUE if handled */
+static BOOLEAN HandleBin(PV3D_CTX c, WDFREQUEST Request, ULONG Code)
+{
+    PVOID in = NULL, out = NULL; size_t il = 0, ol = 0; NTSTATUS st = STATUS_INVALID_PARAMETER;
+    switch (Code) {
+    case IOCTL_V3D_BO_CREATE: {
+        BO_CREATE_OUT *o; BO_CREATE_IN *i;
+        if (!NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof *i, &in, &il)) || !NT_SUCCESS(WdfRequestRetrieveOutputBuffer(Request, sizeof *o, &out, &ol))) break;
+        i = in; o = out; RtlZeroMemory(o, sizeof *o); o->status = BoCreate(c, i->size, o);
+        WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, sizeof *o); return TRUE; }
+    case IOCTL_V3D_BO_MAP: {
+        BO_MAP_OUT *o; BO_H_IN *i;
+        if (!NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof *i, &in, &il)) || !NT_SUCCESS(WdfRequestRetrieveOutputBuffer(Request, sizeof *o, &out, &ol))) break;
+        i = in; o = out; RtlZeroMemory(o, sizeof *o); o->status = BoMap(c, i->handle, &o->userVa);
+        WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, sizeof *o); return TRUE; }
+    case IOCTL_V3D_BO_FREE: {
+        ULONG *o; BO_H_IN *i;
+        if (!NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof *i, &in, &il)) || !NT_SUCCESS(WdfRequestRetrieveOutputBuffer(Request, sizeof *o, &out, &ol))) break;
+        i = in; o = out;
+        *o = (!i->handle || i->handle > MAXBO) ? (ULONG)STATUS_INVALID_HANDLE : (ULONG)BoFreeOne(c, i->handle - 1, FALSE);
+        WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, sizeof(ULONG)); return TRUE; }
+    case IOCTL_V3D_TFU: {
+        TFU_OUT *o; TFU_IN *i;
+        if (!NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof *i, &in, &il)) || !NT_SUCCESS(WdfRequestRetrieveOutputBuffer(Request, sizeof *o, &out, &ol))) break;
+        i = in; o = out; { TFU_IN cp = *i; RtlZeroMemory(o, sizeof *o); o->status = TfuRun(c, &cp, o); }
+        WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, sizeof *o); return TRUE; }
+    default: return FALSE;
+    }
+    WdfRequestComplete(Request, st);
+    return TRUE;
+}
+
 /* ---------- WDF plumbing ---------- */
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
 {
@@ -623,6 +775,7 @@ VOID EvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request, size_t OutLen, size_
     PV3D_CTX c = GetCtx(WdfIoQueueGetDevice(Queue)); NTSTATUS st = STATUS_INVALID_DEVICE_REQUEST;
     PVOID out = NULL; size_t got = 0, bytes = 0;
     UNREFERENCED_PARAMETER(InLen);
+    if (HandleBin(c, Request, Code)) return;
     RtlZeroMemory(c->log, LOGCCH * sizeof(WCHAR));
     switch (Code) {
     case IOCTL_V3D_INIT:     st = DoInit(c); break;
