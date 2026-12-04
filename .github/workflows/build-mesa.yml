@@ -51,7 +51,7 @@ jobs:
         continue-on-error: true
         run: |
           Set-Location mesa
-          meson compile -C build -k 0 ${{ inputs.target }} 2>&1 | Tee-Object ..\meson-build.txt
+          meson compile -C build --ninja-args=-k0 ${{ inputs.target }} 2>&1 | Tee-Object ..\meson-build.txt
           Write-Host "meson compile exit $LASTEXITCODE"
       - name: Collect
         if: always()
