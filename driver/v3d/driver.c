@@ -26,6 +26,7 @@
 #define IOCTL_V3D_FINI     CTL_CODE(V3D_DEV, 0x803, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_V3D_STATUS   CTL_CODE(V3D_DEV, 0x804, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_V3D_FAULT    CTL_CODE(V3D_DEV, 0x805, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_V3D_TRYIRQ   CTL_CODE(V3D_DEV, 0x806, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 /* ---------- RPIQ mailbox ---------- */
 #define FILE_DEVICE_RPIQ 2836
@@ -145,10 +146,10 @@ typedef struct _V3D_CTX {
     PUCHAR hub, core, pm, rasb;
     CM_PARTIAL_RESOURCE_DESCRIPTOR irqDesc[2];
     ULONG nIrq;
-    PKINTERRUPT irqObj[2];
+    PKINTERRUPT irqObj[3];
     KDPC dpc;
     KEVENT evt;
-    volatile LONG hubSts, coreSts, isrCount, isrEntry[2];
+    volatile LONG hubSts, coreSts, isrCount, isrEntry[3];
     volatile LONG irqLive;
     BOOLEAN up;
     PULONG pt; ULONG ptBytes; PVOID scratch; PVOID data;
@@ -177,7 +178,7 @@ static VOID Log(PV3D_CTX c, PCWSTR fmt, ...)
 BOOLEAN V3dIsr(PKINTERRUPT Interrupt, PVOID Context)
 {
     PV3D_CTX c = (PV3D_CTX)Context; ULONG h, k;
-    InterlockedIncrement(&c->isrEntry[(Interrupt == c->irqObj[1]) ? 1 : 0]);
+    InterlockedIncrement(&c->isrEntry[(Interrupt == c->irqObj[2]) ? 2 : (Interrupt == c->irqObj[1]) ? 1 : 0]);
     if (!c->irqLive) return FALSE;
     h = RD(c->hub, HUB_INT_STS) & HUB_IRQS;
     k = RD(c->core, CTL_INT_STS) & CORE_IRQS;
@@ -517,6 +518,49 @@ static NTSTATUS DoFault(PV3D_CTX c)
     return (c->hubSts & (HUB_INT_MMU_PTI | HUB_INT_MMU_WRV | HUB_INT_MMU_CAP)) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
 }
 
+
+/* Scan helper: connect a temporary handler to an arbitrary GSIV (translated by the HAL), run a TFU job, report. */
+static NTSTATUS DoTryIrq(PV3D_CTX c, ULONG gsiv)
+{
+    ULONG vec, irql = 0; KAFFINITY aff = 0; IO_CONNECT_INTERRUPT_PARAMETERS p; NTSTATUS st; LARGE_INTEGER to; NTSTATUS w;
+    PULONG src; ULONG x;
+    if (!c->up) { Log(c, L"not up; "); return STATUS_DEVICE_NOT_READY; }
+    vec = HalGetInterruptVector(InterruptBus, 0, gsiv, gsiv, (PKIRQL)&irql, &aff);
+    Log(c, L"gsiv=%lu -> vec=%lu irql=%lu aff=%llx; ", gsiv, vec, irql, (ULONG64)aff);
+    if (!vec) return STATUS_NOT_FOUND;
+    RtlZeroMemory(&p, sizeof p);
+    p.Version = CONNECT_FULLY_SPECIFIED;
+    p.FullySpecified.PhysicalDeviceObject = WdfDeviceWdmGetPhysicalDevice(c->Device);
+    p.FullySpecified.InterruptObject = &c->irqObj[2];
+    p.FullySpecified.ServiceRoutine = V3dIsr;
+    p.FullySpecified.ServiceContext = c;
+    p.FullySpecified.SynchronizeIrql = (KIRQL)irql;
+    p.FullySpecified.ShareVector = TRUE;
+    p.FullySpecified.Vector = vec;
+    p.FullySpecified.Irql = (KIRQL)irql;
+    p.FullySpecified.InterruptMode = LevelSensitive;
+    p.FullySpecified.ProcessorEnableMask = aff;
+    st = IoConnectInterruptEx(&p);
+    if (!NT_SUCCESS(st)) { Log(c, L"connect failed 0x%08lx; ", st); c->irqObj[2] = NULL; return st; }
+    src = (PULONG)c->data; for (x = 0; x < 64; x++) src[x] = 0x3f800000UL + x;
+    RtlFillMemory((PUCHAR)c->data + (TFU_DST_VA - GPU_VA_DATA), 256, 0xA5); KeMemoryBarrier();
+    c->hubSts = 0; c->coreSts = 0; c->isrEntry[2] = 0; KeClearEvent(&c->evt);
+    WR(c->hub, HUB_INT_CLR, 0xffffffff);
+    TfuSubmit(c, (ULONG)TFU_SRC_VA, (ULONG)TFU_DST_VA, TRUE);
+    to.QuadPart = -500000LL;
+    w = KeWaitForSingleObject(&c->evt, Executive, KernelMode, FALSE, &to);
+    Log(c, L"entries=%ld wait=%s hubSts=%lx; ", c->isrEntry[2], (w == STATUS_SUCCESS) ? L"INTERRUPT" : L"timeout", c->hubSts);
+    p.Version = CONNECT_FULLY_SPECIFIED;
+    {
+        IO_DISCONNECT_INTERRUPT_PARAMETERS d; RtlZeroMemory(&d, sizeof d);
+        d.Version = CONNECT_FULLY_SPECIFIED; d.ConnectionContext.InterruptObject = c->irqObj[2];
+        c->irqLive = 0; IoDisconnectInterruptEx(&d); c->irqObj[2] = NULL; KeFlushQueuedDpcs();
+    }
+    WR(c->hub, HUB_INT_CLR, 0xffffffff);
+    IrqProgram(c);
+    return STATUS_SUCCESS;
+}
+
 /* ---------- WDF plumbing ---------- */
 NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath)
 {
@@ -595,6 +639,10 @@ VOID EvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request, size_t OutLen, size_
     case IOCTL_V3D_SELFTEST: st = DoSelftest(c); break;
     case IOCTL_V3D_FAULT:    st = DoFault(c); break;
     case IOCTL_V3D_RESET:    st = DoReset(c); break;
+    case IOCTL_V3D_TRYIRQ: {
+        PULONG in = NULL; size_t il = 0;
+        if (NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof(ULONG), (PVOID *)&in, &il))) st = DoTryIrq(c, *in);
+        break; }
     case IOCTL_V3D_FINI:     DoFini(c); st = STATUS_SUCCESS; break;
     case IOCTL_V3D_STATUS:
         Log(c, L"up=%d nIrq=%lu hub=%p; ", c->up, c->nIrq, c->hub);
