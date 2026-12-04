@@ -1,0 +1,63 @@
+name: build-mesa
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Mesa tag/branch (empty = newest mesa-X.Y.Z release tag)
+        default: ''
+      target:
+        description: meson targets to build (empty = configure only)
+        default: ''
+jobs:
+  mesa:
+    runs-on: windows-11-arm
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: ilammy/msvc-dev-cmd@v1
+        with: { arch: arm64 }
+      - name: Tools
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install meson ninja mako pyyaml packaging
+          choco install winflexbison3 -y --no-progress
+          Get-Command cl, link, python, meson, ninja | Format-Table Name, Source
+          cl 2>&1 | Select -First 2
+      - name: Fetch Mesa
+        shell: pwsh
+        run: |
+          $ref = '${{ inputs.ref }}'
+          $url = 'https://gitlab.freedesktop.org/mesa/mesa.git'
+          if (-not $ref) {
+            $tags = git ls-remote --tags --refs $url 'mesa-*' | % { ($_ -split "`t")[1] -replace 'refs/tags/','' } | ? { $_ -match '^mesa-\d+\.\d+\.\d+$' } | Sort-Object { [version]($_ -replace 'mesa-','') }
+            $ref = $tags | Select -Last 1
+          }
+          Write-Host "Mesa ref: $ref"
+          git clone --depth 1 --branch $ref $url mesa
+          "MESA_REF=$ref" | Out-File -Append $env:GITHUB_ENV
+          Get-ChildItem patches\mesa -Filter *.patch -ErrorAction SilentlyContinue | % { git -C mesa apply --whitespace=nowarn $_.FullName; Write-Host "applied $($_.Name)" }
+      - name: Configure (broadcom vulkan, windows)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Set-Location mesa
+          meson setup build --buildtype=release -Dgallium-drivers= -Dvulkan-drivers=broadcom -Dplatforms=windows -Dllvm=disabled -Dglx=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled -Dopengl=false -Dgbm=disabled -Dvideo-codecs= -Dbuild-tests=false -Dlibunwind=disabled -Dvalgrind=disabled 2>&1 | Tee-Object ..\meson-configure.txt
+          Write-Host "meson setup exit $LASTEXITCODE"
+      - name: Build targets
+        if: ${{ inputs.target != '' }}
+        shell: pwsh
+        run: |
+          Set-Location mesa
+          meson compile -C build ${{ inputs.target }} 2>&1 | Tee-Object ..\meson-build.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mesa-logs
+          path: |
+            meson-configure.txt
+            meson-build.txt
+            mesa/build/meson-logs/meson-log.txt
+          if-no-files-found: ignore
