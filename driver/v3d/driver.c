@@ -148,7 +148,7 @@ typedef struct _V3D_CTX {
     PKINTERRUPT irqObj[2];
     KDPC dpc;
     KEVENT evt;
-    volatile LONG hubSts, coreSts, isrCount;
+    volatile LONG hubSts, coreSts, isrCount, isrEntry[2];
     volatile LONG irqLive;
     BOOLEAN up;
     PULONG pt; ULONG ptBytes; PVOID scratch; PVOID data;
@@ -177,7 +177,7 @@ static VOID Log(PV3D_CTX c, PCWSTR fmt, ...)
 BOOLEAN V3dIsr(PKINTERRUPT Interrupt, PVOID Context)
 {
     PV3D_CTX c = (PV3D_CTX)Context; ULONG h, k;
-    UNREFERENCED_PARAMETER(Interrupt);
+    InterlockedIncrement(&c->isrEntry[(Interrupt == c->irqObj[1]) ? 1 : 0]);
     if (!c->irqLive) return FALSE;
     h = RD(c->hub, HUB_INT_STS) & HUB_IRQS;
     k = RD(c->core, CTL_INT_STS) & CORE_IRQS;
@@ -493,7 +493,7 @@ static NTSTATUS DoSelftest(PV3D_CTX c)
     Log(c, L"tfu-irq: wait=%s us=%I64d isr=%ld hubSts=%lx coreSts=%lx cvtct %lu->%lu mismatches=%lu/64; ",
         (w == STATUS_SUCCESS) ? L"INTERRUPT" : L"TIMEOUT",
         (t1.QuadPart - t0.QuadPart) * 1000000 / f.QuadPart, c->isrCount, c->hubSts, c->coreSts, TFU_CVTCT(cs0), TFU_CVTCT(cs1), bad);
-    Log(c, L"post: hub sts=%08lx msk=%08lx core sts=%08lx msk=%08lx; ", RD(c->hub, HUB_INT_STS), RD(c->hub, 0x5c), RD(c->core, CTL_INT_STS), RD(c->core, 0x5c));
+    Log(c, L"isrEntry=%ld/%ld; post: hub sts=%08lx msk=%08lx core sts=%08lx msk=%08lx; ", c->isrEntry[0], c->isrEntry[1], RD(c->hub, HUB_INT_STS), RD(c->hub, 0x5c), RD(c->core, CTL_INT_STS), RD(c->core, 0x5c));
     if (w != STATUS_SUCCESS || bad || !(c->hubSts & HUB_INT_TFUC)) { Log(c, L"SELFTEST FAIL; "); return STATUS_UNSUCCESSFUL; }
     Log(c, L"SELFTEST PASS; ");
     return STATUS_SUCCESS;
