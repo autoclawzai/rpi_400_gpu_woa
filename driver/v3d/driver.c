@@ -662,12 +662,12 @@ static BOOLEAN HandleBin(PV3D_CTX c, WDFREQUEST Request, ULONG Code)
     case IOCTL_V3D_BO_CREATE: {
         BO_CREATE_OUT *o; BO_CREATE_IN *i;
         if (!NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof *i, &in, &il)) || !NT_SUCCESS(WdfRequestRetrieveOutputBuffer(Request, sizeof *o, &out, &ol))) break;
-        i = in; o = out; RtlZeroMemory(o, sizeof *o); o->status = BoCreate(c, i->size, o);
+        i = in; o = out; { ULONG sz = i->size; RtlZeroMemory(o, sizeof *o); o->status = BoCreate(c, sz, o); }
         WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, sizeof *o); return TRUE; }
     case IOCTL_V3D_BO_MAP: {
         BO_MAP_OUT *o; BO_H_IN *i;
         if (!NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof *i, &in, &il)) || !NT_SUCCESS(WdfRequestRetrieveOutputBuffer(Request, sizeof *o, &out, &ol))) break;
-        i = in; o = out; RtlZeroMemory(o, sizeof *o); o->status = BoMap(c, i->handle, &o->userVa);
+        i = in; o = out; { ULONG hd = i->handle; RtlZeroMemory(o, sizeof *o); o->status = BoMap(c, hd, &o->userVa); }
         WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, sizeof *o); return TRUE; }
     case IOCTL_V3D_BO_FREE: {
         ULONG *o; BO_H_IN *i;
