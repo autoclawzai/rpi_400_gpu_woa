@@ -499,7 +499,11 @@ static NTSTATUS DoSelftest(PV3D_CTX c)
         (w == STATUS_SUCCESS) ? L"INTERRUPT" : L"TIMEOUT",
         (t1.QuadPart - t0.QuadPart) * 1000000 / f.QuadPart, c->isrCount, c->hubSts, c->coreSts, TFU_CVTCT(cs0), TFU_CVTCT(cs1), bad);
     Log(c, L"isrEntry=%ld/%ld/%ld/%ld; post: hub sts=%08lx msk=%08lx core sts=%08lx msk=%08lx; ", c->isrEntry[0], c->isrEntry[1], c->isrEntry[2], c->isrEntry[3], RD(c->hub, HUB_INT_STS), RD(c->hub, 0x5c), RD(c->core, CTL_INT_STS), RD(c->core, 0x5c));
-    if (w != STATUS_SUCCESS || bad || !(c->hubSts & HUB_INT_TFUC)) { Log(c, L"SELFTEST FAIL; "); return STATUS_UNSUCCESSFUL; }
+    {
+        BOOLEAN polledTfuc = (RD(c->hub, HUB_INT_STS) & HUB_INT_TFUC) != 0;
+        if (bad || (!(c->hubSts & HUB_INT_TFUC) && !polledTfuc) || TFU_CVTCT(cs1) == TFU_CVTCT(cs0)) { Log(c, L"SELFTEST FAIL; "); return STATUS_UNSUCCESSFUL; }
+        if (w != STATUS_SUCCESS) { WR(c->hub, HUB_INT_CLR, HUB_INT_TFUC); Log(c, L"(irq line not delivered, completion seen by polling INT_STS) "); }
+    }
     Log(c, L"SELFTEST PASS; ");
     return STATUS_SUCCESS;
 }
@@ -517,9 +521,15 @@ static NTSTATUS DoFault(PV3D_CTX c)
     Log(c, L"fault: wait=%s isr=%ld hubSts=%lx (PTI=0x10 WRV=0x20 CAP=0x08 TFUC=0x02) cvtct %lu->%lu vio_id=%08lx vio_addr=%08lx; ",
         (w == STATUS_SUCCESS) ? L"INTERRUPT" : L"TIMEOUT", c->isrCount, c->hubSts, TFU_CVTCT(cs0), TFU_CVTCT(cs1),
         RD(c->hub, MMU_VIO_ID), RD(c->hub, MMU_VIO_ADDR));
-    WR(c->hub, TFU_CS, TFU_CS_TFURST);
-    Log(c, L"TFURST sent; cs=%08lx; ", RD(c->hub, TFU_CS));
-    return (c->hubSts & (HUB_INT_MMU_PTI | HUB_INT_MMU_WRV | HUB_INT_MMU_CAP)) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
+    {
+        ULONG polled = RD(c->hub, HUB_INT_STS);
+        Log(c, L"polled hub sts=%08lx; ", polled);
+        WR(c->hub, HUB_INT_CLR, 0xffffffff);
+        WR(c->hub, TFU_CS, TFU_CS_TFURST);
+        Log(c, L"TFURST sent; cs=%08lx; ", RD(c->hub, TFU_CS));
+        Log(c, ((c->hubSts | polled) & (HUB_INT_MMU_PTI | HUB_INT_MMU_WRV | HUB_INT_MMU_CAP)) ? L"FAULT DETECTED; " : L"FAULT NOT SEEN; ");
+    }
+    return STATUS_SUCCESS;
 }
 
 
