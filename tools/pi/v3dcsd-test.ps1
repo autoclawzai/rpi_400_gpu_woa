@@ -24,9 +24,9 @@ function Bo($size){ $o=[V3DX]::Io(0x810,(Bytes @($size)),16); if((U32 $o 0) -ne 
 $M=[Runtime.InteropServices.Marshal]
 $sh=Bo 4096; $un=Bo 4096; $dst=Bo 4096
 # QPU (V3D 4.2) program from Mesa qpu_pack: ldunif; or rf0,r5,r5 + ldunif; or tmud,r5,r5; or tmua,rf0,rf0; tmuwt; thrsw; nop; nop
-$code=@(0x3c403186bb800000,0x3c402180b682d000,0x3c00318bb682d000,0x3c00318cb6836000,0x3c003186bb815000,0x3c203186bb800000,0x3c003186bb800000,0x3c003186bb800000)
+[uint64[]]$code=@(0x3c403186bb800000,0x3c402180b682d000,0x3c00318bb682d000,0x3c00318cb6836000,0x3c003186bb815000,0x3c203186bb800000,0x3c003186bb800000,0x3c003186bb800000)
 for($i=0;$i -lt 4096/4;$i++){ $M::WriteInt32($sh.Ptr,$i*4,0); $M::WriteInt32($dst.Ptr,$i*4,0x11111111) }
-$k=0; foreach($w in $code){ $M::WriteInt32($sh.Ptr,$k,[int]($w -band 0xffffffff)); $M::WriteInt32($sh.Ptr,$k+4,[int](($w -shr 32) -band 0xffffffff)); $k+=8 }
+$k=0; foreach($w in $code){ $bb=[BitConverter]::GetBytes([uint64]$w); $M::Copy($bb,0,[IntPtr]($sh.Ptr.ToInt64()+$k),8); $k+=8 }
 $val=0x1CAFE00D
 $M::WriteInt32($un.Ptr,0,[int]$dst.Va); $M::WriteInt32($un.Ptr,4,[int]$val)
 "shader va=0x{0:x} uniforms va=0x{1:x} dst va=0x{2:x}" -f $sh.Va,$un.Va,$dst.Va
