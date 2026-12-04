@@ -45,3 +45,12 @@ Job: copy a 16x4 R32F image, raster (stride 64 B) -> LINEARTILE (4 utiles of 4x4
 What this proves: the GPU reads and writes system memory through our page table, the MMU, the bus addresses (data buffer < 1 GB, page table at 0xf98de000) and the TFU all work on Windows.
 
 Still open for phase 3C/4: interrupts (everything so far is polled), a GPU reset path that has been exercised, a persistent (non-probe) driver that keeps the MMU/page table up, buffer allocation for many objects (4 MB contiguous page table problem), and the shader path (CSD/CLE) for real rendering.
+
+## Phase 3C (2026-12-04) - persistent driver `driver/v3d` (v2.0.7.0)
+- Boot-safe design: PrepareHardware only maps registers; hardware is touched only by IOCTLs on `\\.\V3DGpu` (`tools/pi/v3dctl.ps1`: Init, Selftest, Fault, Reset, Fini, Status).
+- Init: clock 500 MHz + domain 2 + PM V3DRSTN + rpivid ASB, IDs checked, **4 MB page table failed, 1 MB used** (contiguous memory fragmented after boot; allocating at boot is still open), MMU on, 2 ACPI IRQs connected.
+- Selftest (NOP list + TFU copy): data 0/64 mismatches, repeated 3x.
+- **Real GPU reset tested**: ASB stop (S then M), V3DRSTN low/high, ASB enable, MMU/IRQ reprogram. TFU CVTCT counter went back to 0 after reset (proves reset) and the TFU job passes again after it.
+- **Interrupts NOT delivered**: V3D raises hub INT_STS.TFUC (0x2, unmasked) but our ISR never runs on either ACPI IRQ (GSIV 42 / 74, shown as vec 2048 / 2817). The DSDT values look like SPI numbers without +32 (real V3D is probably SPI 74 = INTID 106). Tried adding GSIV 105/106 via FDO `EvtDeviceFilterAddResourceRequirements`: the device still got only 2 interrupts. `HalGetInterruptVector` does not exist on ARM64. Completion is detected by polling INT_STS for now.
+- Fault test: unmapped VA 0x800000 does not fault because MMU ILLEGAL_ADDR redirects invalid accesses to the scratch page (expected with MMU_ILLEGAL_ENABLE); to test faults later, disable that redirect.
+- Open: interrupt routing (options: fix DSDT/ACPI override, GIC access, or keep polling + timer), 4 MB table at boot, shader/CSD path.
