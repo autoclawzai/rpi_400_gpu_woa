@@ -62,3 +62,12 @@ New IOCTLs (binary, admin only): BO_CREATE (0x810), BO_MAP (0x811), BO_FREE (0x8
 - Bug found: METHOD_BUFFERED input and output share one buffer, zeroing the output erased the input (fixed: copy input first).
 - TFU on bigger images (64x16 R32F raster -> LINEARTILE): the 16x4 case is right, but at 64x16 only 896 of 1024 dwords land (overlaps) and the utile order is not simple row-major, so my IOS/layout assumption for multi-row images is wrong. With a 4 KB dst buffer the job also raised MMU WRV (0x20) because it writes past 4 KB. Open: fix IOS/IOA encoding from Mesa `v3d_tfu`/v3dv `tfu` code. Not needed for the first Vulkan compute path.
 - Next (Phase 4B): compute shader (CSD) dispatch on BO memory, which is the core of v3dv/Vulkan.
+
+## Phase 4B (2026-12-04) - first QPU compute shader (driver v2.2.0.0) - Milestone M1 reached
+- New IOCTL `CSD` (0x814, polled): takes the 7 `drm_v3d_submit_csd.cfg` words, flushes L2T + slice caches, writes CFG1..6 then CFG0 (queues the dispatch), polls core INT_STS.CSDDONE, then TMU write-combiner flush + L2T clean.
+- cfg used: wgs 1x1x1 (cfg0..2 = 1<<16), cfg3 = 0x101 (wg_size 1, 1 wg/supergroup, 1 batch/sg), cfg4 = 0, cfg5 = shaderVA | PNAN | SINGLE_SEG (3), cfg6 = uniforms VA.
+- Shader assembled with Mesa's own `qpu_pack.c` (built in the sandbox with gcc, util headers fetched by sparse-checkout; tool in /tmp/qpu/asm.c, source in docs below). 8 instructions: `ldunif` (r5=dst addr); `or rf0,r5,r5 ; ldunif` (r5=value); `or tmud,r5,r5`; `or tmua,rf0,rf0`; `tmuwt`; `thrsw`; `nop`; `nop`.
+  words: 3c403186bb800000 3c402180b682d000 3c00318bb682d000 3c00318cb6836000 3c003186bb815000 3c203186bb800000 3c003186bb800000 3c003186bb800000
+- Result: CSD_STATUS completed count 0 -> 1, core INT_STS = CSDDONE (0x80), 12 us, and the BO read from user mode holds the value the shader stored (0x1CAFE00D); the next dword untouched. No hang, no reset needed, Ethernet up, no reboot.
+- Script: `tools/pi/v3dcsd-test.ps1`.
+- Next (Phase 4C): graphics path (binning + render control lists), or first build the Mesa v3d compiler in CI so shaders no longer have to be hand-assembled.

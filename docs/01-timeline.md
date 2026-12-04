@@ -10,3 +10,4 @@
 - 2026-12-03 Phase 3B PASSED: TFU job copied a 16x4 image raster->LINEARTILE through the MMU, 0 mismatches (docs/03-phase2.md). Next: persistent driver + interrupts + reset.
 - 2026-12-04 Phase 3C: persistent v3d driver, IOCTL interface, reset tested, IRQ routing open (polling)
 - 2026-12-04 Phase 4A: BO create/map/free from user mode works; TFU big-image layout open
+- 2026-12-04 Phase 4B: first QPU compute shader ran (M1)
