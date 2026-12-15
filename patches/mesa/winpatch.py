@@ -36,3 +36,6 @@ import shutil
 shutil.copy(pathlib.Path(__file__).resolve().parents[2] / 'winshim' / 'drm_shim.c', root / 'src/broadcom/vulkan/drm_shim.c')
 patch('src/vulkan/runtime/meson.build', lambda s: must_sub(s, "if dep_libdrm.found()\n  vulkan_lite_runtime_files += files('vk_drm_syncobj.c')", "if true # windows port\n  vulkan_lite_runtime_files += files('vk_drm_syncobj.c')"))
 patch('src/broadcom/vulkan/meson.build', lambda s: must_sub(s, "  'v3dv_wsi.c',\n)", "  'v3dv_wsi.c',\n  'drm_shim.c',\n)"))
+
+# 4. clang-cl does not emit an external definition for this C99 'inline' function that the header also declares
+patch('src/broadcom/vulkan/v3dv_meta_copy.c', lambda s: must_sub(s, "inline bool\nv3dv_cmd_buffer_copy_image_tfu(", "bool\nv3dv_cmd_buffer_copy_image_tfu("))

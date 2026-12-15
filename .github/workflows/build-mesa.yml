@@ -48,15 +48,6 @@ jobs:
           Get-ChildItem src\broadcom -Recurse -Include *.c,*.h | Select-String -Pattern '\b(drm[A-Z]\w+|ioctl|mmap|munmap|mremap|syncobj\w*|drmSyncobj\w+|DRM_IOCTL_\w+|DRM_V3D_\w+|DRM_RENDER\w+)\b' -AllMatches | % { $_.Matches.Value } | Group-Object | Sort-Object Count -Descending | % { "{0,5} {1}" -f $_.Count, $_.Name }
           Write-Host '--- includes of linux/posix headers in src/broadcom'
           Get-ChildItem src\broadcom -Recurse -Include *.c,*.h | Select-String -Pattern '#\s*include\s*[<"](sys/|unistd|poll|fcntl|xf86drm|drm|libdrm|linux/|dirent|pthread)[^>"]*' | % { "{0}: {1}" -f ($_.Path -replace '.*mesa\\',''), $_.Line.Trim() }
-      - name: Peek
-        shell: pwsh
-        run: |
-          Set-Location mesa
-          $f = Get-Content src\broadcom\vulkan\v3dv_meta_copy.c
-          Write-Host '=== meta_copy 1190-1200 / 1330-1345'
-          ($f[1189..1199] + '....' + $f[1329..1345]) | % { $_ }
-          Write-Host '=== preprocessor guards in v3dv_meta_copy.c'
-          Select-String -Path src\broadcom\vulkan\v3dv_meta_copy.c -Pattern '^#\s*(if|ifdef|ifndef|else|endif|elif)' | % { $_.LineNumber.ToString() + ': ' + $_.Line }
       - name: Configure (broadcom vulkan, windows)
         shell: pwsh
         continue-on-error: true
@@ -88,6 +79,19 @@ jobs:
               $src = Get-Content "mesa\$f" -ErrorAction SilentlyContinue
               if ($src) { $a=[Math]::Max(1,$l-4); $b=[Math]::Min($src.Count,$l+3); ($a..$b) | % { Write-Host ("{0,5}: {1}" -f $_, $src[$_-1]) } } } }
           (Select-String -Path meson-build.txt -Pattern 'error' -SimpleMatch -ErrorAction SilentlyContinue | Select -First 60 | % { $_.Line }) | Out-File out\first-errors.txt
+      - name: Publish release mesa-latest
+        if: success()
+        shell: pwsh
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          $dll = Get-ChildItem mesa\build -Recurse -Filter vulkan_broadcom.dll | Select -First 1
+          if (-not $dll) { Write-Host 'no vulkan_broadcom.dll'; exit 0 }
+          New-Item -ItemType Directory -Force rel | Out-Null
+          Copy-Item $dll.FullName rel\
+          Copy-Item (Join-Path $dll.DirectoryName 'broadcom_icd.aarch64.json') rel\ -ErrorAction SilentlyContinue
+          Compress-Archive rel\* mesa-pkg.zip -Force
+          gh release delete mesa-latest --yes --cleanup-tag 2>$null
+          gh release create mesa-latest mesa-pkg.zip --title mesa-latest --notes "mesa $env:MESA_REF build ${{ github.sha }}"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
