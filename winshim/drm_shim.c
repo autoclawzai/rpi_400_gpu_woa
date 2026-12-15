@@ -287,3 +287,7 @@ int poll(struct pollfd *fds, nfds_t n, int timeout)
     for (i = 0; i < n; i++) fds[i].revents = fds[i].events;
     return (int)n;
 }
+
+/* wsi_common_drm.c is not built on Windows; v3dv_wsi.c only asks whether two fds are the same device */
+#include <stdbool.h>
+bool wsi_common_drm_devices_equal(int fd_a, int fd_b) { (void)fd_a; (void)fd_b; return true; }

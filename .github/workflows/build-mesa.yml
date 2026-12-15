@@ -52,16 +52,11 @@ jobs:
         shell: pwsh
         run: |
           Set-Location mesa
-          Write-Host '=== runtime meson: syncobj'
-          Select-String -Path src\vulkan\runtime\meson.build -Pattern 'syncobj|drm|libdrm|platform' -Context 2,2 | % { $_.ToString() }
-          Write-Host '=== drm API used by vk_drm_syncobj.c'
-          Select-String -Path src\vulkan\runtime\vk_drm_syncobj.c -Pattern '\bdrm[A-Z]\w+|DRM_\w+' -AllMatches | % { $_.Matches.Value } | Sort-Object -Unique
-          Write-Host '=== v3dv meson'
-          Get-Content src\broadcom\vulkan\meson.build | Select -First 140
-          Write-Host '=== copy_image_tfu'
-          Select-String -Path src\broadcom\vulkan\*.c,src\broadcom\vulkan\*.h -Pattern 'copy_image_tfu' | % { $_.ToString() }
-          Write-Host '=== v3d_drm.h core structs'
-          Get-Content include\drm-uapi\v3d_drm.h | Select-String -Pattern 'struct drm_v3d_(get_param|create_bo|mmap_bo|get_bo_offset|wait_bo|submit_csd|submit_tfu) \{' -Context 0,22 | % { $_.ToString() }
+          $f = Get-Content src\broadcom\vulkan\v3dv_meta_copy.c
+          Write-Host '=== meta_copy 1190-1200 / 1330-1345'
+          ($f[1189..1199] + '....' + $f[1329..1345]) | % { $_ }
+          Write-Host '=== preprocessor guards in v3dv_meta_copy.c'
+          Select-String -Path src\broadcom\vulkan\v3dv_meta_copy.c -Pattern '^#\s*(if|ifdef|ifndef|else|endif|elif)' | % { $_.LineNumber.ToString() + ': ' + $_.Line }
       - name: Configure (broadcom vulkan, windows)
         shell: pwsh
         continue-on-error: true
