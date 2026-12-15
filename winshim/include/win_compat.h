@@ -48,6 +48,7 @@ static inline int clock_gettime(clockid_t id, struct timespec *ts)
     ts->tv_nsec = (long)(((c.QuadPart % f.QuadPart) * 1000000000LL) / f.QuadPart);
     return 0;
 }
+static inline int clock_getres(clockid_t id, struct timespec *ts) { (void)id; ts->tv_sec = 0; ts->tv_nsec = 100; return 0; }
 static inline int usleep(unsigned long us) { Sleep((unsigned long)((us + 999) / 1000)); return 0; }
 static inline int vasprintf(char **out, const char *fmt, va_list ap)
 {

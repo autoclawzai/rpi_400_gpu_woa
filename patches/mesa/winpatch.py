@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""Source patches for building Mesa v3dv on Windows ARM64 (applied in CI after the clone). Fails loudly when an anchor is missing."""
+import re, sys, pathlib
+root = pathlib.Path(sys.argv[1])
+def patch(rel, fn):
+    p = root / rel
+    s = p.read_text(encoding='utf-8', errors='surrogateescape')
+    n = fn(s)
+    if n == s:
+        print(f"WARNING: no change in {rel}")
+    p.write_text(n, encoding='utf-8', errors='surrogateescape')
+    print(f"patched {rel}")
+
+def must_sub(s, old, new, count=1):
+    if old not in s:
+        raise SystemExit(f"anchor not found: {old[:60]!r}")
+    return s.replace(old, new, count)
+
+# 1. drm_format_mod is needed by v3dv_image.c, but vk_image.h only declares it for Linux/BSD
+patch('src/vulkan/runtime/vk_image.h', lambda s: must_sub(
+    s, "#if DETECT_OS_LINUX || DETECT_OS_BSD\n   /* VK_EXT_drm_format_modifier", "#if 1 /* windows port */\n   /* VK_EXT_drm_format_modifier"))
+
+# 2. build-id (ELF notes) does not exist on Windows: use a fixed driver id
+def dev(s):
+    a = s.index("const struct build_id_note *note =\n      build_id_find_nhdr_for_addr(init_uuids);")
+    b = s.index("copy_build_id_to_sha1(device->driver_build_sha1, note);") + len("copy_build_id_to_sha1(device->driver_build_sha1, note);")
+    s = s[:a] + ("static const uint8_t winport_build_id[20] = {'w','o','r','-','v','3','d','v','-','2','0','2','6','1','2','1','5',0,0,1};\n"
+                 "   unsigned build_id_len = sizeof(winport_build_id);\n"
+                 "   memcpy(device->driver_build_sha1, winport_build_id, 20);") + s[b:]
+    s = s.replace("build_id_data(note)", "winport_build_id")
+    return s
+patch('src/broadcom/vulkan/v3dv_device.c', dev)

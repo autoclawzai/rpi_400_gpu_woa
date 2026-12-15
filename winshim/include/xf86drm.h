@@ -16,6 +16,7 @@ typedef struct _drmDevice { char **nodes; int available_nodes; int bustype; unio
 int drmIoctl(int fd, unsigned long request, void *arg);
 drmVersionPtr drmGetVersion(int fd);
 void drmFreeVersion(drmVersionPtr v);
+int drmIsKMS(int fd);
 int drmGetDevices2(uint32_t flags, drmDevicePtr devices[], int max_devices);
 void drmFreeDevices(drmDevicePtr devices[], int count);
 int drmPrimeHandleToFD(int fd, uint32_t handle, uint32_t flags, int *prime_fd);

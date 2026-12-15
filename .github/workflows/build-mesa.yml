@@ -38,7 +38,8 @@ jobs:
           Write-Host "Mesa ref: $ref"
           git clone --depth 1 --branch $ref $url mesa
           "MESA_REF=$ref" | Out-File -Append $env:GITHUB_ENV
-          Get-ChildItem patches\mesa -Filter *.patch -ErrorAction SilentlyContinue | % { git -C mesa apply --whitespace=nowarn $_.FullName; Write-Host "applied $($_.Name)" }
+          python patches\mesa\winpatch.py mesa
+          if ($LASTEXITCODE -ne 0) { throw 'winpatch failed' }
       - name: Scan Linux-only API use in broadcom code
         shell: pwsh
         run: |
