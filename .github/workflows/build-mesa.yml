@@ -11,6 +11,8 @@ on:
 jobs:
   mesa:
     runs-on: windows-11-arm
+    permissions:
+      contents: write
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
