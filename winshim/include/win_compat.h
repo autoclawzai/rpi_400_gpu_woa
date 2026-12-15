@@ -5,6 +5,14 @@
 #include <stdlib.h>
 #include <time.h>
 #include <sys/types.h>
+#ifndef O_CLOEXEC
+#define O_CLOEXEC 0x00080000
+#endif
+#ifndef major
+#define major(dev) ((unsigned)(((dev) >> 8) & 0xfff))
+#define minor(dev) ((unsigned)(((dev) & 0xff) | (((dev) >> 12) & 0xfff00)))
+#define makedev(ma, mi) ((unsigned long long)(((ma) << 8) | ((mi) & 0xff) | (((mi) & ~0xffULL) << 12)))
+#endif
 #ifndef ARM64_FPCR
 #define ARM64_FPCR 0x5A20
 #endif
@@ -26,9 +34,6 @@ typedef long long ssize_t;
 #endif
 #ifndef NOMINMAX
 #define NOMINMAX
-#endif
-#ifndef NOGDI
-#define NOGDI
 #endif
 #include <windows.h>
 #ifndef WINSHIM_CLOCK_DEFINED
