@@ -54,7 +54,7 @@ jobs:
           Set-Location mesa
           $shim = (Resolve-Path ..\winshim\include).Path -replace '\\','/'
           $env:CC = 'clang-cl'; $env:CXX = 'clang-cl'
-          meson setup build --buildtype=release -Dc_args="-I$shim" -Dcpp_args="-I$shim" -Dgallium-drivers= -Dvulkan-drivers=broadcom -Dplatforms=windows -Dllvm=disabled -Dglx=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled -Dopengl=false -Dgbm=disabled -Dvideo-codecs= -Dbuild-tests=false -Dlibunwind=disabled -Dvalgrind=disabled 2>&1 | Tee-Object ..\meson-configure.txt
+          meson setup build --buildtype=release -Dc_args="-I$shim /FI $shim/win_compat.h" -Dcpp_args="-I$shim /FI $shim/win_compat.h" -Dgallium-drivers= -Dvulkan-drivers=broadcom -Dplatforms=windows -Dllvm=disabled -Dglx=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled -Dopengl=false -Dgbm=disabled -Dvideo-codecs= -Dbuild-tests=false -Dlibunwind=disabled -Dvalgrind=disabled 2>&1 | Tee-Object ..\meson-configure.txt
           Write-Host "meson setup exit $LASTEXITCODE"
       - name: Build
         shell: pwsh
@@ -69,6 +69,14 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force out | Out-Null
           Get-ChildItem mesa\build -Recurse -Include *.dll,*.json,*.lib -ErrorAction SilentlyContinue | ? { $_.FullName -match 'broadcom|vulkan|icd' } | % { Copy-Item $_.FullName out -Force; Write-Host "collected $($_.Name)" }
+          Write-Host '=== error source context ==='
+          $seen=@{}
+          Select-String -Path meson-build.txt -Pattern '^(\.\./)?(src/[^\s(]+)\((\d+),\d+\): (fatal )?error' | Select -First 40 | % {
+            $f = $_.Matches[0].Groups[2].Value; $l = [int]$_.Matches[0].Groups[3].Value
+            if (-not $seen["$f`:$l"]) { $seen["$f`:$l"]=1
+              Write-Host "--- $f`:$l  $($_.Line.Substring([Math]::Min($_.Line.Length,$_.Line.IndexOf('error')),[Math]::Min(150,$_.Line.Length-$_.Line.IndexOf('error'))))"
+              $src = Get-Content "mesa\$f" -ErrorAction SilentlyContinue
+              if ($src) { $a=[Math]::Max(1,$l-4); $b=[Math]::Min($src.Count,$l+3); ($a..$b) | % { Write-Host ("{0,5}: {1}" -f $_, $src[$_-1]) } } } }
           (Select-String -Path meson-build.txt -Pattern 'error' -SimpleMatch -ErrorAction SilentlyContinue | Select -First 60 | % { $_.Line }) | Out-File out\first-errors.txt
       - uses: actions/upload-artifact@v4
         if: always()
