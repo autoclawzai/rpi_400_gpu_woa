@@ -11,3 +11,4 @@
 - 2026-12-04 Phase 3C: persistent v3d driver, IOCTL interface, reset tested, IRQ routing open (polling)
 - 2026-12-04 Phase 4A: BO create/map/free from user mode works; TFU big-image layout open
 - 2026-12-04 Phase 4B: first QPU compute shader ran (M1)
+- 2026-12-15 Phase 4E start: Mesa v3dv compiles for Windows ARM64 in CI (clang-cl); link needs drm shim
