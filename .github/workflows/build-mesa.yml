@@ -72,7 +72,6 @@ jobs:
           meson setup build --buildtype=release -Dc_args="-I$shim /FI $shim/win_compat.h" -Dcpp_args="-I$shim /FI $shim/win_compat.h" -Dgallium-drivers= -Dvulkan-drivers=broadcom -Dplatforms=windows -Dllvm=disabled -Dglx=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled -Dopengl=false -Dgbm=disabled -Dvideo-codecs= -Dbuild-tests=false -Dlibunwind=disabled -Dvalgrind=disabled 2>&1 | Tee-Object ..\meson-configure.txt
           Write-Host "meson setup exit $LASTEXITCODE"
       - name: Build
-        if: false
         shell: pwsh
         continue-on-error: true
         run: |

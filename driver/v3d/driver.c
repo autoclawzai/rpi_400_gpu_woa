@@ -30,6 +30,8 @@
 #define IOCTL_V3D_BO_FREE   CTL_CODE(V3D_DEV, 0x812, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_V3D_TFU       CTL_CODE(V3D_DEV, 0x813, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_V3D_CSD       CTL_CODE(V3D_DEV, 0x814, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_V3D_READREG   CTL_CODE(V3D_DEV, 0x815, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_V3D_TFU_RAW   CTL_CODE(V3D_DEV, 0x816, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_V3D_FAULT    CTL_CODE(V3D_DEV, 0x805, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 /* ---------- RPIQ mailbox ---------- */
@@ -162,6 +164,9 @@ typedef struct _BO_H_IN { ULONG handle; } BO_H_IN;
 typedef struct _TFU_IN { ULONG srcVa, dstVa, width, height, timeoutMs; } TFU_IN;
 typedef struct _CSD_IN { ULONG cfg[7]; ULONG timeoutMs; } CSD_IN;
 typedef struct _CSD_OUT { ULONG status, csdStatus0, csdStatus1, coreSts, usec; } CSD_OUT;
+typedef struct _REG_IN { ULONG space, offset; } REG_IN;      /* space 0 = hub, 1 = core0 */
+typedef struct _REG_OUT { ULONG status, value; } REG_OUT;
+typedef struct _TFU_RAW_IN { ULONG icfg, iia, iis, ica, iua, ioa, ios, coef[4], timeoutMs; } TFU_RAW_IN;
 typedef struct _TFU_OUT { ULONG status, cvtct0, cvtct1, hubSts, usec; } TFU_OUT;
 #pragma pack(pop)
 #define MAXIRQ 4
@@ -697,6 +702,40 @@ static NTSTATUS CsdRun(PV3D_CTX c, CSD_IN *in, CSD_OUT *o)
     return STATUS_SUCCESS;
 }
 
+
+/* read-only register window for GET_PARAM style queries (identity / config registers only) */
+static NTSTATUS ReadReg(PV3D_CTX c, REG_IN *in, REG_OUT *o)
+{
+    if (!c->hub || !c->core) return STATUS_DEVICE_NOT_READY;
+    if (in->offset & 3) return STATUS_INVALID_PARAMETER;
+    if (in->space == 0 && in->offset <= 0x20) { o->value = RD(c->hub, in->offset); return STATUS_SUCCESS; }
+    if (in->space == 1 && in->offset <= 0x20) { o->value = RD(c->core, in->offset); return STATUS_SUCCESS; }
+    return STATUS_ACCESS_DENIED;
+}
+
+/* TFU job with every register supplied by the caller (as drm_v3d_submit_tfu); polled */
+static NTSTATUS TfuRaw(PV3D_CTX c, TFU_RAW_IN *in, TFU_OUT *o)
+{
+    ULONG i, cs0, ms; LARGE_INTEGER t0, t1, f;
+    if (!c->up) return STATUS_DEVICE_NOT_READY;
+    ms = in->timeoutMs ? in->timeoutMs : 500; if (ms > 5000) ms = 5000;
+    cs0 = RD(c->hub, TFU_CS);
+    WR(c->hub, HUB_INT_CLR, HUB_INT_TFUC);
+    t0 = KeQueryPerformanceCounter(&f);
+    WR(c->hub, TFU_IIA, in->iia); WR(c->hub, TFU_IIS, in->iis); WR(c->hub, TFU_ICA, in->ica); WR(c->hub, TFU_IUA, in->iua);
+    WR(c->hub, TFU_IOA, in->ioa); WR(c->hub, TFU_IOS, in->ios);
+    for (i = 0; i < 4; i++) WR(c->hub, TFU_COEF0 + 4 * i, in->coef[i]);
+    WR(c->hub, TFU_ICFG, in->icfg & ~TFU_ICFG_IOC);        /* completion is polled */
+    for (i = 0; i < ms * 100; i++) { if (TFU_CVTCT(RD(c->hub, TFU_CS)) != TFU_CVTCT(cs0)) break; KeStallExecutionProcessor(10); }
+    t1 = KeQueryPerformanceCounter(NULL);
+    o->cvtct0 = TFU_CVTCT(cs0); o->cvtct1 = TFU_CVTCT(RD(c->hub, TFU_CS));
+    o->hubSts = RD(c->hub, HUB_INT_STS); o->usec = (ULONG)((t1.QuadPart - t0.QuadPart) * 1000000 / f.QuadPart);
+    WR(c->hub, HUB_INT_CLR, 0xffffffff);
+    KeMemoryBarrier();
+    if (o->cvtct0 == o->cvtct1) { WR(c->hub, TFU_CS, TFU_CS_TFURST); return STATUS_IO_TIMEOUT; }
+    return STATUS_SUCCESS;
+}
+
 /* binary IOCTLs; returns TRUE if handled */
 static BOOLEAN HandleBin(PV3D_CTX c, WDFREQUEST Request, ULONG Code)
 {
@@ -727,6 +766,16 @@ static BOOLEAN HandleBin(PV3D_CTX c, WDFREQUEST Request, ULONG Code)
         CSD_OUT *o; CSD_IN *i;
         if (!NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof *i, &in, &il)) || !NT_SUCCESS(WdfRequestRetrieveOutputBuffer(Request, sizeof *o, &out, &ol))) break;
         i = in; o = out; { CSD_IN cp = *i; RtlZeroMemory(o, sizeof *o); o->status = CsdRun(c, &cp, o); }
+        WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, sizeof *o); return TRUE; }
+    case IOCTL_V3D_READREG: {
+        REG_OUT *o; REG_IN *i;
+        if (!NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof *i, &in, &il)) || !NT_SUCCESS(WdfRequestRetrieveOutputBuffer(Request, sizeof *o, &out, &ol))) break;
+        i = in; o = out; { REG_IN cp = *i; RtlZeroMemory(o, sizeof *o); o->status = ReadReg(c, &cp, o); }
+        WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, sizeof *o); return TRUE; }
+    case IOCTL_V3D_TFU_RAW: {
+        TFU_OUT *o; TFU_RAW_IN *i;
+        if (!NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof *i, &in, &il)) || !NT_SUCCESS(WdfRequestRetrieveOutputBuffer(Request, sizeof *o, &out, &ol))) break;
+        i = in; o = out; { TFU_RAW_IN cp = *i; RtlZeroMemory(o, sizeof *o); o->status = TfuRaw(c, &cp, o); }
         WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, sizeof *o); return TRUE; }
     default: return FALSE;
     }

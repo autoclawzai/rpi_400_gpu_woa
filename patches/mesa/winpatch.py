@@ -30,3 +30,9 @@ def dev(s):
     s = s.replace("build_id_data(note)", "winport_build_id")
     return s
 patch('src/broadcom/vulkan/v3dv_device.c', dev)
+
+# 3. DRM shim: compile vk_drm_syncobj.c on Windows (sits on top of drmIoctl) and add our shim to the v3dv sources
+import shutil
+shutil.copy(pathlib.Path(__file__).resolve().parents[2] / 'winshim' / 'drm_shim.c', root / 'src/broadcom/vulkan/drm_shim.c')
+patch('src/vulkan/runtime/meson.build', lambda s: must_sub(s, "if dep_libdrm.found()\n  vulkan_lite_runtime_files += files('vk_drm_syncobj.c')", "if true # windows port\n  vulkan_lite_runtime_files += files('vk_drm_syncobj.c')"))
+patch('src/broadcom/vulkan/meson.build', lambda s: must_sub(s, "  'v3dv_wsi.c',\n)", "  'v3dv_wsi.c',\n  'drm_shim.c',\n)"))

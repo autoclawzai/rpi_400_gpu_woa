@@ -6,7 +6,7 @@
 #include <time.h>
 #include <sys/types.h>
 #ifndef O_CLOEXEC
-#define O_CLOEXEC 0x00080000
+#define O_CLOEXEC 0
 #endif
 #ifndef major
 #define major(dev) ((unsigned)(((dev) >> 8) & 0xfff))

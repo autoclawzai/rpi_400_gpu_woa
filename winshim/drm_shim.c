@@ -1,0 +1,289 @@
+/*
+ * drm_shim.c - lets Mesa v3dv run on Windows by translating the Linux DRM v3d uAPI onto the v3d.sys IOCTL interface
+ * (\\.\V3DGpu, see driver/v3d/driver.c). Compiled into the Vulkan ICD (copied into src/broadcom/vulkan by winpatch.py).
+ *
+ * Model: one global GPU address space (BO create returns the GPU VA), all jobs complete synchronously inside the submit
+ * IOCTL (polled), so DRM syncobjs are emulated in user mode: a point counter that is set when the job has finished.
+ */
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <errno.h>
+#include <io.h>
+#include <fcntl.h>
+#include <winioctl.h>
+#include "drm-uapi/drm.h"
+#include "drm-uapi/v3d_drm.h"
+#include "xf86drm.h"
+#include "xf86drmMode.h"
+#include "sys/mman.h"
+#include "sys/ioctl.h"
+#include "poll.h"
+
+#define KCODE(fn) CTL_CODE(0x8000, (fn), METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define K_BO_CREATE KCODE(0x810)
+#define K_BO_MAP    KCODE(0x811)
+#define K_BO_FREE   KCODE(0x812)
+#define K_TFU_RAW   KCODE(0x816)
+#define K_CSD       KCODE(0x814)
+#define K_READREG   KCODE(0x815)
+#define K_INIT      KCODE(0x800)
+#define K_STATUS    KCODE(0x804)
+
+#define MAXBO 65
+static struct { uint32_t va, size; } g_bo[MAXBO];
+static void *g_bomap[MAXBO];
+#define MAXSY 1024
+static volatile uint64_t g_sy[MAXSY];
+static volatile LONG g_syused[MAXSY];
+static volatile LONG g_inited;
+
+static HANDLE dev(int fd) { return (HANDLE)_get_osfhandle(fd); }
+static int kio(int fd, DWORD code, void *in, DWORD il, void *out, DWORD ol)
+{
+    DWORD r = 0; HANDLE h = dev(fd);
+    if (h == INVALID_HANDLE_VALUE || !DeviceIoControl(h, code, in, il, out, ol, &r, NULL)) { errno = EIO; return -1; }
+    return 0;
+}
+static void ensure_init(int fd)
+{
+    if (InterlockedCompareExchange(&g_inited, 1, 0) == 0) {
+        WCHAR buf[4096]; DWORD r = 0;
+        /* idempotent: INIT is a no-op when the GPU is already up; text log output is ignored */
+        DeviceIoControl(dev(fd), K_INIT, NULL, 0, buf, sizeof buf, &r, NULL);
+    }
+}
+static int rd(int fd, uint32_t space, uint32_t off, uint32_t *val)
+{
+    uint32_t in[2] = { space, off }, out[2] = { 0, 0 };
+    if (kio(fd, K_READREG, in, sizeof in, out, sizeof out) || out[0]) { errno = EIO; return -1; }
+    *val = out[1]; return 0;
+}
+
+/* ---------- syncobj emulation ---------- */
+static uint32_t sy_new(int signaled)
+{
+    uint32_t i;
+    for (i = 1; i < MAXSY; i++) if (InterlockedCompareExchange(&g_syused[i], 1, 0) == 0) { g_sy[i] = signaled ? 1 : 0; return i; }
+    return 0;
+}
+static void sy_signal(uint32_t h, uint64_t pt) { if (h && h < MAXSY) { if (pt > g_sy[h] || pt == 0) g_sy[h] = pt ? pt : (g_sy[h] ? g_sy[h] : 1); } }
+static int64_t now_ns(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec; }
+static int sy_wait(const uint32_t *h, const uint64_t *pts, uint32_t n, int64_t abs_timeout_ns, unsigned flags, uint32_t *first)
+{
+    for (;;) {
+        uint32_t i, ok = 0; int any = -1;
+        for (i = 0; i < n; i++) {
+            uint64_t need = pts ? (pts[i] ? pts[i] : 1) : 1;
+            if (h[i] && h[i] < MAXSY && g_sy[h[i]] >= need) { ok++; if (any < 0) any = (int)i; }
+        }
+        if ((flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL) ? ok == n : ok > 0) { if (first) *first = any < 0 ? 0 : (uint32_t)any; return 0; }
+        if (now_ns() >= abs_timeout_ns) { errno = ETIME; return -1; }
+        Sleep(1);
+    }
+}
+
+/* ---------- multisync extension: wait in_syncs, signal out_syncs ---------- */
+static void ms_pre(uint64_t ext_ptr)
+{
+    while (ext_ptr) {
+        struct drm_v3d_extension *e = (struct drm_v3d_extension *)(uintptr_t)ext_ptr;
+        if (e->id == DRM_V3D_EXT_ID_MULTI_SYNC) {
+            struct drm_v3d_multi_sync *m = (struct drm_v3d_multi_sync *)e; uint32_t i;
+            struct drm_v3d_sem *in = (struct drm_v3d_sem *)(uintptr_t)m->in_syncs;
+            for (i = 0; i < m->in_sync_count; i++) { uint32_t h = in[i].handle; uint64_t pt = in[i].point; sy_wait(&h, &pt, 1, now_ns() + 10000000000LL, 0, NULL); }
+        }
+        ext_ptr = e->next;
+    }
+}
+static void ms_post(uint64_t ext_ptr, uint32_t out_sync)
+{
+    sy_signal(out_sync, 1);
+    while (ext_ptr) {
+        struct drm_v3d_extension *e = (struct drm_v3d_extension *)(uintptr_t)ext_ptr;
+        if (e->id == DRM_V3D_EXT_ID_MULTI_SYNC) {
+            struct drm_v3d_multi_sync *m = (struct drm_v3d_multi_sync *)e; uint32_t i;
+            struct drm_v3d_sem *out = (struct drm_v3d_sem *)(uintptr_t)m->out_syncs;
+            for (i = 0; i < m->out_sync_count; i++) sy_signal(out[i].handle, out[i].point ? out[i].point : 1);
+        }
+        ext_ptr = e->next;
+    }
+}
+
+/* ---------- ioctl ---------- */
+int drmIoctl(int fd, unsigned long req, void *arg)
+{
+    ensure_init(fd);
+    if (req == DRM_IOCTL_V3D_GET_PARAM) {
+        struct drm_v3d_get_param *p = arg; uint32_t v = 0;
+        switch (p->param) {
+        case DRM_V3D_PARAM_V3D_UIFCFG:     if (rd(fd, 0, 0x04, &v)) return -1; break;
+        case DRM_V3D_PARAM_V3D_HUB_IDENT1: if (rd(fd, 0, 0x0c, &v)) return -1; break;
+        case DRM_V3D_PARAM_V3D_HUB_IDENT2: if (rd(fd, 0, 0x10, &v)) return -1; break;
+        case DRM_V3D_PARAM_V3D_HUB_IDENT3: if (rd(fd, 0, 0x14, &v)) return -1; break;
+        case DRM_V3D_PARAM_V3D_CORE0_IDENT0: if (rd(fd, 1, 0x00, &v)) return -1; break;
+        case DRM_V3D_PARAM_V3D_CORE0_IDENT1: if (rd(fd, 1, 0x04, &v)) return -1; break;
+        case DRM_V3D_PARAM_V3D_CORE0_IDENT2: if (rd(fd, 1, 0x08, &v)) return -1; break;
+        case DRM_V3D_PARAM_SUPPORTS_TFU: case DRM_V3D_PARAM_SUPPORTS_CSD: case DRM_V3D_PARAM_SUPPORTS_CACHE_FLUSH:
+        case DRM_V3D_PARAM_SUPPORTS_MULTISYNC_EXT: v = 1; break;
+        default: v = 0; break;                       /* perfmon, cpu queue, reset counters: not supported */
+        }
+        p->value = v; return 0;
+    }
+    if (req == DRM_IOCTL_V3D_CREATE_BO) {
+        struct drm_v3d_create_bo *p = arg; uint32_t in = p->size, out[4] = { 0 };
+        if (kio(fd, K_BO_CREATE, &in, sizeof in, out, sizeof out)) return -1;
+        if (out[0] || out[1] >= MAXBO) { errno = ENOMEM; return -1; }
+        p->handle = out[1]; p->offset = out[2]; g_bo[out[1]].va = out[2]; g_bo[out[1]].size = out[3];
+        return 0;
+    }
+    if (req == DRM_IOCTL_V3D_GET_BO_OFFSET) {
+        struct drm_v3d_get_bo_offset *p = arg;
+        if (p->handle == 0 || p->handle >= MAXBO || !g_bo[p->handle].va) { errno = ENOENT; return -1; }
+        p->offset = g_bo[p->handle].va; return 0;
+    }
+    if (req == DRM_IOCTL_V3D_MMAP_BO) {
+        struct drm_v3d_mmap_bo *p = arg;
+        if (p->handle == 0 || p->handle >= MAXBO || !g_bo[p->handle].va) { errno = ENOENT; return -1; }
+        p->offset = (uint64_t)p->handle * 4096; return 0;
+    }
+    if (req == DRM_IOCTL_V3D_WAIT_BO) return 0;       /* all jobs are synchronous */
+    if (req == DRM_IOCTL_GEM_CLOSE) {
+        struct drm_gem_close *p = arg; uint32_t in = p->handle, out = 0;
+        if (in == 0 || in >= MAXBO) { errno = EINVAL; return -1; }
+        kio(fd, K_BO_FREE, &in, sizeof in, &out, sizeof out);
+        g_bo[in].va = 0; g_bo[in].size = 0; g_bomap[in] = NULL; return 0;
+    }
+    if (req == DRM_IOCTL_V3D_SUBMIT_CSD) {
+        struct drm_v3d_submit_csd *a = arg; uint32_t in[8], out[5] = { 0 }; int i;
+        ms_pre(a->extensions);
+        for (i = 0; i < 7; i++) in[i] = a->cfg[i];
+        in[7] = 2000;
+        if (kio(fd, K_CSD, in, sizeof in, out, sizeof out)) return -1;
+        if (out[0]) { errno = EIO; return -1; }
+        ms_post(a->extensions, a->out_sync);
+        return 0;
+    }
+    if (req == DRM_IOCTL_V3D_SUBMIT_TFU) {
+        struct drm_v3d_submit_tfu *a = arg; uint32_t in[12], out[5] = { 0 };
+        ms_pre(a->extensions);
+        in[0] = a->icfg; in[1] = a->iia; in[2] = a->iis; in[3] = a->ica; in[4] = a->iua; in[5] = a->ioa; in[6] = a->ios;
+        in[7] = a->coef[0]; in[8] = a->coef[1]; in[9] = a->coef[2]; in[10] = a->coef[3]; in[11] = 1000;
+        if (kio(fd, K_TFU_RAW, in, sizeof in, out, sizeof out)) return -1;
+        if (out[0]) { errno = EIO; return -1; }
+        ms_post(a->extensions, a->out_sync);
+        return 0;
+    }
+    if (req == DRM_IOCTL_V3D_SUBMIT_CL || req == DRM_IOCTL_V3D_SUBMIT_CPU) { errno = ENOSYS; return -1; }   /* not in v3d.sys yet */
+
+    /* syncobj emulation */
+    if (req == DRM_IOCTL_SYNCOBJ_CREATE) { struct drm_syncobj_create *a = arg; a->handle = sy_new((a->flags & DRM_SYNCOBJ_CREATE_SIGNALED) != 0); if (!a->handle) { errno = ENOMEM; return -1; } return 0; }
+    if (req == DRM_IOCTL_SYNCOBJ_DESTROY) { struct drm_syncobj_destroy *a = arg; if (a->handle && a->handle < MAXSY) { g_sy[a->handle] = 0; g_syused[a->handle] = 0; } return 0; }
+    if (req == DRM_IOCTL_SYNCOBJ_RESET) { struct drm_syncobj_array *a = arg; uint32_t *h = (uint32_t *)(uintptr_t)a->handles, i; for (i = 0; i < a->count_handles; i++) if (h[i] < MAXSY) g_sy[h[i]] = 0; return 0; }
+    if (req == DRM_IOCTL_SYNCOBJ_SIGNAL) { struct drm_syncobj_array *a = arg; uint32_t *h = (uint32_t *)(uintptr_t)a->handles, i; for (i = 0; i < a->count_handles; i++) sy_signal(h[i], 1); return 0; }
+    if (req == DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL) { struct drm_syncobj_timeline_array *a = arg; uint32_t *h = (uint32_t *)(uintptr_t)a->handles, i; uint64_t *pt = (uint64_t *)(uintptr_t)a->points; for (i = 0; i < a->count_handles; i++) sy_signal(h[i], pt[i]); return 0; }
+    if (req == DRM_IOCTL_SYNCOBJ_WAIT) { struct drm_syncobj_wait *a = arg; return sy_wait((uint32_t *)(uintptr_t)a->handles, NULL, a->count_handles, a->timeout_nsec, a->flags, &a->first_signaled); }
+    if (req == DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT) { struct drm_syncobj_timeline_wait *a = arg; return sy_wait((uint32_t *)(uintptr_t)a->handles, (uint64_t *)(uintptr_t)a->points, a->count_handles, a->timeout_nsec, a->flags, &a->first_signaled); }
+    if (req == DRM_IOCTL_SYNCOBJ_QUERY) { struct drm_syncobj_timeline_array *a = arg; uint32_t *h = (uint32_t *)(uintptr_t)a->handles, i; uint64_t *pt = (uint64_t *)(uintptr_t)a->points; for (i = 0; i < a->count_handles; i++) pt[i] = h[i] < MAXSY ? g_sy[h[i]] : 0; return 0; }
+    if (req == DRM_IOCTL_SYNCOBJ_TRANSFER) { struct drm_syncobj_transfer *a = arg; if (a->src_handle < MAXSY && a->dst_handle < MAXSY) { uint64_t v = a->src_point ? a->src_point : g_sy[a->src_handle]; sy_signal(a->dst_handle, a->dst_point ? a->dst_point : v); } return 0; }
+    errno = ENOTTY; return -1;
+}
+int ioctl(int fd, unsigned long request, ...)
+{
+    va_list ap; void *arg; int r;
+    va_start(ap, request); arg = va_arg(ap, void *); va_end(ap);
+    r = drmIoctl(fd, request, arg); return r;
+}
+
+/* ---------- libdrm-like helpers ---------- */
+drmVersionPtr drmGetVersion(int fd)
+{
+    drmVersionPtr v = (drmVersionPtr)calloc(1, sizeof *v); (void)fd;
+    if (!v) return NULL;
+    v->version_major = 1; v->version_minor = 0; v->version_patchlevel = 0;
+    v->name = _strdup("v3d"); v->name_len = 3; v->date = _strdup("20261215"); v->date_len = 8; v->desc = _strdup("Windows v3d.sys shim"); v->desc_len = 20;
+    return v;
+}
+void drmFreeVersion(drmVersionPtr v) { if (v) { free(v->name); free(v->date); free(v->desc); free(v); } }
+int drmGetCap(int fd, uint64_t cap, uint64_t *value) { (void)fd; (void)cap; *value = 1; return 0; }
+int drmIsKMS(int fd) { (void)fd; return 0; }
+int drmGetDevices2(uint32_t flags, drmDevicePtr devices[], int max_devices)
+{
+    HANDLE h; drmDevicePtr d; (void)flags;
+    h = CreateFileW(L"\\\\.\\V3DGpu", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    CloseHandle(h);
+    if (!devices || max_devices < 1) return 1;
+    d = (drmDevicePtr)calloc(1, sizeof *d);
+    d->nodes = (char **)calloc(DRM_NODE_MAX, sizeof(char *));
+    d->nodes[DRM_NODE_RENDER] = _strdup("\\\\.\\V3DGpu");
+    d->available_nodes = 1 << DRM_NODE_RENDER;
+    d->bustype = DRM_BUS_PLATFORM;
+    d->businfo.platform = (drmPlatformBusInfoPtr)calloc(1, sizeof(drmPlatformBusInfo));
+    strcpy(d->businfo.platform->fullname, "fec00000.v3d");
+    d->deviceinfo.platform = (drmPlatformDeviceInfoPtr)calloc(1, sizeof(drmPlatformDeviceInfo));
+    d->deviceinfo.platform->compatible = (char **)calloc(2, sizeof(char *));
+    d->deviceinfo.platform->compatible[0] = _strdup("brcm,2711-v3d");
+    devices[0] = d;
+    return 1;
+}
+void drmFreeDevices(drmDevicePtr devices[], int count)
+{
+    int i; for (i = 0; i < count; i++) { drmDevicePtr d = devices[i]; if (!d) continue;
+        free(d->nodes[DRM_NODE_RENDER]); free(d->nodes); free(d->businfo.platform);
+        free(d->deviceinfo.platform->compatible[0]); free(d->deviceinfo.platform->compatible); free(d->deviceinfo.platform); free(d); }
+}
+int drmPrimeHandleToFD(int fd, uint32_t handle, uint32_t flags, int *prime_fd) { (void)fd; (void)handle; (void)flags; (void)prime_fd; errno = ENOSYS; return -1; }
+int drmPrimeFDToHandle(int fd, int prime_fd, uint32_t *handle) { (void)fd; (void)prime_fd; (void)handle; errno = ENOSYS; return -1; }
+int drmSyncobjCreate(int fd, uint32_t flags, uint32_t *handle) { struct drm_syncobj_create a = { 0, flags }; int r = drmIoctl(fd, DRM_IOCTL_SYNCOBJ_CREATE, &a); *handle = a.handle; return r; }
+int drmSyncobjDestroy(int fd, uint32_t handle) { struct drm_syncobj_destroy a = { handle, 0 }; return drmIoctl(fd, DRM_IOCTL_SYNCOBJ_DESTROY, &a); }
+int drmSyncobjSignal(int fd, const uint32_t *h, uint32_t n) { struct drm_syncobj_array a = { (uintptr_t)h, n, 0 }; return drmIoctl(fd, DRM_IOCTL_SYNCOBJ_SIGNAL, &a); }
+int drmSyncobjReset(int fd, const uint32_t *h, uint32_t n) { struct drm_syncobj_array a = { (uintptr_t)h, n, 0 }; return drmIoctl(fd, DRM_IOCTL_SYNCOBJ_RESET, &a); }
+int drmSyncobjWait(int fd, uint32_t *h, unsigned n, int64_t t, unsigned flags, uint32_t *first) { (void)fd; return sy_wait(h, NULL, n, t, flags, first); }
+int drmSyncobjTimelineWait(int fd, uint32_t *h, uint64_t *p, unsigned n, int64_t t, unsigned flags, uint32_t *first) { (void)fd; return sy_wait(h, p, n, t, flags, first); }
+int drmSyncobjQuery(int fd, uint32_t *h, uint64_t *p, uint32_t n) { struct drm_syncobj_timeline_array a = { (uintptr_t)h, (uintptr_t)p, n, 0 }; return drmIoctl(fd, DRM_IOCTL_SYNCOBJ_QUERY, &a); }
+int drmSyncobjQuery2(int fd, uint32_t *h, uint64_t *p, uint32_t n, uint32_t flags) { (void)flags; return drmSyncobjQuery(fd, h, p, n); }
+int drmSyncobjTransfer(int fd, uint32_t dh, uint64_t dp, uint32_t sh, uint64_t sp, uint32_t flags) { struct drm_syncobj_transfer a = { sh, dh, sp, dp, flags, 0 }; return drmIoctl(fd, DRM_IOCTL_SYNCOBJ_TRANSFER, &a); }
+int drmSyncobjTimelineSignal(int fd, const uint32_t *h, uint64_t *p, uint32_t n) { struct drm_syncobj_timeline_array a = { (uintptr_t)h, (uintptr_t)p, n, 0 }; return drmIoctl(fd, DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL, &a); }
+int drmSyncobjExportSyncFile(int fd, uint32_t handle, int *sync_file_fd) { (void)fd; (void)handle; (void)sync_file_fd; errno = ENOSYS; return -1; }
+int drmSyncobjImportSyncFile(int fd, uint32_t handle, int sync_file_fd) { (void)fd; (void)handle; (void)sync_file_fd; errno = ENOSYS; return -1; }
+int drmSyncobjHandleToFD(int fd, uint32_t handle, int *obj_fd) { (void)fd; (void)handle; (void)obj_fd; errno = ENOSYS; return -1; }
+int drmSyncobjFDToHandle(int fd, int obj_fd, uint32_t *handle) { (void)fd; (void)obj_fd; (void)handle; errno = ENOSYS; return -1; }
+drmModeResPtr drmModeGetResources(int fd) { (void)fd; return NULL; }
+void drmModeFreeResources(drmModeResPtr p) { (void)p; }
+drmModeConnectorPtr drmModeGetConnector(int fd, uint32_t id) { (void)fd; (void)id; return NULL; }
+void drmModeFreeConnector(drmModeConnectorPtr p) { (void)p; }
+
+/* ---------- mmap / poll ---------- */
+void *mmap(void *addr, size_t len, int prot, int flags, int fd, int64_t off)
+{
+    (void)addr; (void)prot;
+    if ((flags & MAP_ANONYMOUS) || fd < 0) {
+        void *p = VirtualAlloc(NULL, len, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        return p ? p : MAP_FAILED;
+    } else {
+        uint32_t h = (uint32_t)(off / 4096), in = h; uint64_t out[2] = { 0 };
+        if (h == 0 || h >= MAXBO || !g_bo[h].va) { errno = EINVAL; return MAP_FAILED; }
+        if (g_bomap[h]) return g_bomap[h];
+        if (kio(fd, K_BO_MAP, &in, sizeof in, out, sizeof out)) return MAP_FAILED;
+        if ((uint32_t)out[0] != 0 || !out[0] + 0 * 0) { }
+        {
+            /* output layout: ULONG status; ULONG64 userVa (pack 4 => status at 0, userVa at 4) */
+            unsigned char *b = (unsigned char *)out; uint32_t st = *(uint32_t *)b; uint64_t va = *(uint64_t *)(b + 4);
+            if (st || !va) { errno = ENOMEM; return MAP_FAILED; }
+            g_bomap[h] = (void *)(uintptr_t)va; return g_bomap[h];
+        }
+    }
+}
+int munmap(void *addr, size_t len)
+{
+    int i; (void)len;
+    for (i = 1; i < MAXBO; i++) if (g_bomap[i] == addr) return 0;     /* unmapped by the driver when the BO is freed */
+    return VirtualFree(addr, 0, MEM_RELEASE) ? 0 : -1;
+}
+int poll(struct pollfd *fds, nfds_t n, int timeout)
+{
+    nfds_t i; (void)timeout;
+    for (i = 0; i < n; i++) fds[i].revents = fds[i].events;
+    return (int)n;
+}
