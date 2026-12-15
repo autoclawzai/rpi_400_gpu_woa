@@ -47,6 +47,12 @@ jobs:
           Get-ChildItem src\broadcom -Recurse -Include *.c,*.h | Select-String -Pattern '\b(drm[A-Z]\w+|ioctl|mmap|munmap|mremap|syncobj\w*|drmSyncobj\w+|DRM_IOCTL_\w+|DRM_V3D_\w+|DRM_RENDER\w+)\b' -AllMatches | % { $_.Matches.Value } | Group-Object | Sort-Object Count -Descending | % { "{0,5} {1}" -f $_.Count, $_.Name }
           Write-Host '--- includes of linux/posix headers in src/broadcom'
           Get-ChildItem src\broadcom -Recurse -Include *.c,*.h | Select-String -Pattern '#\s*include\s*[<"](sys/|unistd|poll|fcntl|xf86drm|drm|libdrm|linux/|dirent|pthread)[^>"]*' | % { "{0}: {1}" -f ($_.Path -replace '.*mesa\\',''), $_.Line.Trim() }
+      - name: Peek
+        shell: pwsh
+        run: |
+          Set-Location mesa
+          Select-String -Path src\vulkan\runtime\vk_image.h -Pattern 'drm_format_mod' -Context 4,2 | % { $_.ToString() }
+          Select-String -Path src\broadcom\vulkan\v3dv_device.c -Pattern 'drmMode|drmDevice|drmGet|drmPrime|MAJOR_IN|major\(|minor\(|makedev' | % { $_.ToString() }
       - name: Configure (broadcom vulkan, windows)
         shell: pwsh
         continue-on-error: true

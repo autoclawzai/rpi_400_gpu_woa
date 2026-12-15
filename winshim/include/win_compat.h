@@ -21,25 +21,26 @@ typedef long long ssize_t;
 #define CLOCK_PROCESS_CPUTIME_ID 2
 #define CLOCK_MONOTONIC_RAW 4
 #endif
-#ifdef __cplusplus
-extern "C" {
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
 #endif
-__declspec(dllimport) int __stdcall QueryPerformanceCounter(long long *);
-__declspec(dllimport) int __stdcall QueryPerformanceFrequency(long long *);
-__declspec(dllimport) void __stdcall Sleep(unsigned long);
-#ifdef __cplusplus
-}
+#ifndef NOMINMAX
+#define NOMINMAX
 #endif
+#ifndef NOGDI
+#define NOGDI
+#endif
+#include <windows.h>
 #ifndef WINSHIM_CLOCK_DEFINED
 #define WINSHIM_CLOCK_DEFINED
 typedef int clockid_t;
 static inline int clock_gettime(clockid_t id, struct timespec *ts)
 {
-    long long c, f;
+    LARGE_INTEGER c, f;
     (void)id;
     QueryPerformanceCounter(&c); QueryPerformanceFrequency(&f);
-    ts->tv_sec = (time_t)(c / f);
-    ts->tv_nsec = (long)(((c % f) * 1000000000LL) / f);
+    ts->tv_sec = (time_t)(c.QuadPart / f.QuadPart);
+    ts->tv_nsec = (long)(((c.QuadPart % f.QuadPart) * 1000000000LL) / f.QuadPart);
     return 0;
 }
 static inline int usleep(unsigned long us) { Sleep((unsigned long)((us + 999) / 1000)); return 0; }
