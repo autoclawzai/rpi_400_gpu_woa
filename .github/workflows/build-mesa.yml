@@ -86,7 +86,9 @@ jobs:
         shell: pwsh
         env: { GH_TOKEN: '${{ github.token }}' }
         run: |
-          $dll = Get-ChildItem mesa\build -Recurse -Filter vulkan_broadcom.dll | Select -First 1
+          Get-ChildItem mesa\build -Recurse -Include *.dll,*.lib | ? { $_.Name -match 'broadcom|vulkan' } | % { Write-Host ("FILE {0} {1}" -f $_.FullName, $_.Length) }
+          Get-ChildItem mesa\build -Recurse -Include *.a,*.lib | Sort Length -Desc | Select -First 8 | % { Write-Host ("BIG {0} {1}" -f $_.Name, $_.Length) }
+          $dll = Get-ChildItem mesa\build -Recurse -Filter vulkan_broadcom.dll | Sort Length -Descending | Select -First 1
           if (-not $dll) { Write-Host 'no vulkan_broadcom.dll'; exit 0 }
           New-Item -ItemType Directory -Force rel | Out-Null
           Copy-Item $dll.FullName rel\
