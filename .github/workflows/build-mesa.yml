@@ -57,7 +57,7 @@ jobs:
           Set-Location mesa
           $shim = (Resolve-Path ..\winshim\include).Path -replace '\\','/'
           $env:CC = 'clang-cl'; $env:CXX = 'clang-cl'
-          meson setup build --buildtype=release -Dc_args="-I$shim /FI $shim/win_compat.h" -Dcpp_args="-I$shim /FI $shim/win_compat.h" -Dgallium-drivers= -Dvulkan-drivers=broadcom -Dplatforms=windows -Dllvm=disabled -Dglx=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled -Dopengl=false -Dgbm=disabled -Dvideo-codecs= -Dbuild-tests=false -Dlibunwind=disabled -Dvalgrind=disabled 2>&1 | Tee-Object ..\meson-configure.txt
+          meson setup build --buildtype=release -Db_vscrt=mt -Dzlib:default_library=static -Dc_args="-I$shim /FI $shim/win_compat.h" -Dcpp_args="-I$shim /FI $shim/win_compat.h" -Dgallium-drivers= -Dvulkan-drivers=broadcom -Dplatforms=windows -Dllvm=disabled -Dglx=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled -Dopengl=false -Dgbm=disabled -Dvideo-codecs= -Dbuild-tests=false -Dlibunwind=disabled -Dvalgrind=disabled 2>&1 | Tee-Object ..\meson-configure.txt
           Write-Host "meson setup exit $LASTEXITCODE"
       - name: Build
         shell: pwsh
@@ -106,6 +106,8 @@ jobs:
           New-Item -ItemType Directory -Force rel | Out-Null
           Copy-Item $dll.FullName rel\
           Copy-Item (Join-Path $dll.DirectoryName 'broadcom_icd.aarch64.json') rel\ -ErrorAction SilentlyContinue
+          Get-ChildItem mesa\build -Recurse -Filter z-1.dll | Select -First 1 | % { Copy-Item $_.FullName rel\; Write-Host 'packed z-1.dll' }
+          & llvm-readobj --coff-imports $dll.FullName | Select-String 'Name: .*\.dll' | % { Write-Host "IMP| $_" }
           Compress-Archive rel\* mesa-pkg.zip -Force
           gh release delete mesa-latest --yes --cleanup-tag 2>$null
           gh release create mesa-latest mesa-pkg.zip --title mesa-latest --notes "mesa $env:MESA_REF build ${{ github.sha }}"
