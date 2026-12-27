@@ -66,6 +66,15 @@ jobs:
           Set-Location mesa
           meson compile -C build --ninja-args=-k0 ${{ inputs.target }} 2>&1 | Tee-Object ..\meson-build.txt
           Write-Host "meson compile exit $LASTEXITCODE"
+      - name: Dump vulkan meson
+        if: always()
+        shell: pwsh
+        run: |
+          $f='mesa\src\broadcom\vulkan\meson.build'
+          $l=Get-Content $f; $i=($l | Select-String 'shared_library|libvulkan_broadcom' | Select -First 1).LineNumber
+          Write-Host "MESONDUMP from $i"; ($l[([Math]::Max(0,$i-40))..($l.Count-1)]) | % { Write-Host "MD| $_" }
+          Get-Content mesa\src\broadcom\vulkan\v3dv_private.h | Select-String 'PUBLIC|VKAPI_ATTR vk_icd' | Select -First 5 | % { Write-Host "MD2| $_" }
+          Select-String -Path mesa\src\broadcom\vulkan\*.c -Pattern 'vk_icd' | Select -First 8 | % { Write-Host "MD3| $_" }
       - name: Collect
         if: always()
         shell: pwsh
