@@ -66,18 +66,16 @@ jobs:
           Set-Location mesa
           meson compile -C build --ninja-args=-k0 ${{ inputs.target }} 2>&1 | Tee-Object ..\meson-build.txt
           Write-Host "meson compile exit $LASTEXITCODE"
-      - name: Dump exports
+      - name: Dump open logic
         if: always()
         shell: pwsh
         run: |
           $ErrorActionPreference='Continue'
-          Select-String -Path mesa\src\util\macros.h -Pattern 'define PUBLIC' -Context 3,1 | % { Write-Host "MD| $_" }
-          Select-String -Path mesa\src\broadcom\vulkan\*.c,mesa\src\vulkan\runtime\*.c,mesa\src\vulkan\util\*.c -Pattern 'vk_icdGetInstanceProcAddr|vk_icdNegotiate' | Select -First 8 | % { Write-Host "MD3| $($_.Path):$($_.LineNumber): $($_.Line)" }
-          $dll = Get-ChildItem mesa\build -Recurse -Filter vulkan_broadcom.dll | Select -First 1
-          Write-Host "DLL $($dll.FullName)"
-          $ro = (Get-Command llvm-readobj -ErrorAction SilentlyContinue).Source; Write-Host "readobj=$ro"
-          if ($ro) { & $ro --coff-exports $dll.FullName 2>&1 | Select -First 40 | % { Write-Host "EXP| $_" } }
-          Get-ChildItem mesa\build\src\broadcom\vulkan -Filter *.obj -Recurse | Sort Length -Desc | Select -First 3 | % { Write-Host ("OBJ {0} {1}" -f $_.Name,$_.Length) }
+          $files = Get-ChildItem mesa\src\broadcom\vulkan\*.c, mesa\src\vulkan\wsi\*.c, mesa\src\vulkan\runtime\*.c, mesa\src\util\*.c
+          Select-String -Path $files -Pattern '\bopen\(|Opening %s' | Select -First 25 | % { Write-Host "OP| $($_.Path | Split-Path -Leaf):$($_.LineNumber): $($_.Line.Trim())" }
+          $f='mesa\src\broadcom\vulkan\v3dv_device.c'; $l=Get-Content $f
+          $n=($l | Select-String 'Opening %s failed').LineNumber | Select -First 1
+          if ($n) { Write-Host "OPCTX $n"; ($l[([Math]::Max(0,$n-45))..($n+5)]) | % { Write-Host "OC| $_" } }
           exit 0
       - name: Collect
         if: always()
