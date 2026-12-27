@@ -254,6 +254,62 @@ void drmModeFreeResources(drmModeResPtr p) { (void)p; }
 drmModeConnectorPtr drmModeGetConnector(int fd, uint32_t id) { (void)fd; (void)id; return NULL; }
 void drmModeFreeConnector(drmModeConnectorPtr p) { (void)p; }
 
+
+/* ---------- diagnostics / robustness ----------
+ * The ICD uses the static CRT, whose default invalid-parameter handler is __fastfail (process dies with 0xC0000409).
+ * POSIX code (close(-1), etc.) expects an errno return instead, so install a handler that logs and returns.
+ * Set V3D_SHIM_LOG=<file> to get the log (module-relative addresses; map them with vulkan_broadcom.map). */
+#include <stdio.h>
+#include <stdarg.h>
+static char *g_modbase; static size_t g_modsize;
+static void shim_log(const char *fmt, ...)
+{
+    char path[MAX_PATH]; FILE *f; va_list ap;
+    if (!GetEnvironmentVariableA("V3D_SHIM_LOG", path, sizeof path)) return;
+    f = fopen(path, "a"); if (!f) return;
+    va_start(ap, fmt); vfprintf(f, fmt, ap); va_end(ap); fclose(f);
+}
+static void shim_bt(const char *tag)
+{
+    void *fr[32]; USHORT n = RtlCaptureStackBackTrace(0, 32, fr, NULL), i;
+    shim_log("%s backtrace:", tag);
+    for (i = 0; i < n; i++) {
+        char *a = (char *)fr[i];
+        if (a >= g_modbase && a < g_modbase + g_modsize) shim_log(" +0x%llx", (unsigned long long)(a - g_modbase)); else shim_log(" %p", fr[i]);
+    }
+    shim_log("\n");
+}
+static void shim_inv_param(const wchar_t *expr, const wchar_t *func, const wchar_t *file, unsigned line, uintptr_t r)
+{
+    (void)r;
+    shim_log("invalid CRT parameter in %ls (expr %ls) %ls:%u\n", func ? func : L"?", expr ? expr : L"?", file ? file : L"?", line);
+    shim_bt("invalid-param");
+    errno = EINVAL;
+}
+static LONG CALLBACK shim_veh(PEXCEPTION_POINTERS ep)
+{
+    DWORD c = ep->ExceptionRecord->ExceptionCode;
+    if (c == 0x40010006 || c == 0x406D1388 || c == 0xE06D7363 || c == 0x4001000A || c == 0x40010005) return EXCEPTION_CONTINUE_SEARCH;
+    if ((c & 0xF0000000) == 0xC0000000 || c == 0x80000003) {
+        char *a = (char *)ep->ExceptionRecord->ExceptionAddress;
+        shim_log("EXCEPTION 0x%08lx at %p (%s +0x%llx)\n", c, a, (a >= g_modbase && a < g_modbase + g_modsize) ? "icd" : "other", (unsigned long long)(a - g_modbase));
+        shim_bt("exception");
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+BOOL WINAPI DllMain(HINSTANCE h, DWORD reason, LPVOID res)
+{
+    (void)res;
+    if (reason == DLL_PROCESS_ATTACH) {
+        IMAGE_NT_HEADERS *nt = (IMAGE_NT_HEADERS *)((char *)h + ((IMAGE_DOS_HEADER *)h)->e_lfanew);
+        g_modbase = (char *)h; g_modsize = nt->OptionalHeader.SizeOfImage;
+        _set_invalid_parameter_handler(shim_inv_param);
+        _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+        AddVectoredExceptionHandler(1, shim_veh);
+    }
+    return TRUE;
+}
+
 /* ---------- mmap / poll ---------- */
 void *mmap(void *addr, size_t len, int prot, int flags, int fd, int64_t off)
 {

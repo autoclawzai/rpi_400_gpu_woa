@@ -41,4 +41,4 @@ patch('src/broadcom/vulkan/meson.build', lambda s: must_sub(s, "  'v3dv_wsi.c',\
 patch('src/broadcom/vulkan/v3dv_meta_copy.c', lambda s: must_sub(s, "inline bool\nv3dv_cmd_buffer_copy_image_tfu(", "bool\nv3dv_cmd_buffer_copy_image_tfu("))
 
 # clang-cl: PUBLIC expands to nothing, so nothing is exported and /OPT:REF drops the whole driver. Export the ICD entry points explicitly.
-patch('src/broadcom/vulkan/meson.build', lambda s: must_sub(s, "link_args : [vulkan_icd_link_args,", "link_args : ['/EXPORT:vk_icdGetInstanceProcAddr', '/EXPORT:vk_icdNegotiateLoaderICDInterfaceVersion', '/EXPORT:vk_icdGetPhysicalDeviceProcAddr', vulkan_icd_link_args,"))
+patch('src/broadcom/vulkan/meson.build', lambda s: must_sub(s, "link_args : [vulkan_icd_link_args,", "link_args : ['/EXPORT:vk_icdGetInstanceProcAddr', '/EXPORT:vk_icdNegotiateLoaderICDInterfaceVersion', '/EXPORT:vk_icdGetPhysicalDeviceProcAddr', '/MAP:vulkan_broadcom.map', vulkan_icd_link_args,"))
