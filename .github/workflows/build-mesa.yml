@@ -66,15 +66,19 @@ jobs:
           Set-Location mesa
           meson compile -C build --ninja-args=-k0 ${{ inputs.target }} 2>&1 | Tee-Object ..\meson-build.txt
           Write-Host "meson compile exit $LASTEXITCODE"
-      - name: Dump vulkan meson
+      - name: Dump exports
         if: always()
         shell: pwsh
         run: |
-          $f='mesa\src\broadcom\vulkan\meson.build'
-          $l=Get-Content $f; $i=($l | Select-String 'shared_library|libvulkan_broadcom' | Select -First 1).LineNumber
-          Write-Host "MESONDUMP from $i"; ($l[([Math]::Max(0,$i-40))..($l.Count-1)]) | % { Write-Host "MD| $_" }
-          Get-Content mesa\src\broadcom\vulkan\v3dv_private.h | Select-String 'PUBLIC|VKAPI_ATTR vk_icd' | Select -First 5 | % { Write-Host "MD2| $_" }
-          Select-String -Path mesa\src\broadcom\vulkan\*.c -Pattern 'vk_icd' | Select -First 8 | % { Write-Host "MD3| $_" }
+          $ErrorActionPreference='Continue'
+          Select-String -Path mesa\src\util\macros.h -Pattern 'define PUBLIC' -Context 3,1 | % { Write-Host "MD| $_" }
+          Select-String -Path mesa\src\broadcom\vulkan\*.c,mesa\src\vulkan\runtime\*.c,mesa\src\vulkan\util\*.c -Pattern 'vk_icdGetInstanceProcAddr|vk_icdNegotiate' | Select -First 8 | % { Write-Host "MD3| $($_.Path):$($_.LineNumber): $($_.Line)" }
+          $dll = Get-ChildItem mesa\build -Recurse -Filter vulkan_broadcom.dll | Select -First 1
+          Write-Host "DLL $($dll.FullName)"
+          $ro = (Get-Command llvm-readobj -ErrorAction SilentlyContinue).Source; Write-Host "readobj=$ro"
+          if ($ro) { & $ro --coff-exports $dll.FullName 2>&1 | Select -First 40 | % { Write-Host "EXP| $_" } }
+          Get-ChildItem mesa\build\src\broadcom\vulkan -Filter *.obj -Recurse | Sort Length -Desc | Select -First 3 | % { Write-Host ("OBJ {0} {1}" -f $_.Name,$_.Length) }
+          exit 0
       - name: Collect
         if: always()
         shell: pwsh
