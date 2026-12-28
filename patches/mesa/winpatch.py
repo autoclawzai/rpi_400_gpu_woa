@@ -45,3 +45,6 @@ patch('src/broadcom/vulkan/meson.build', lambda s: must_sub(s, "link_args : [vul
 
 # CRT _open() on the \\.\V3DGpu device path fails with EACCES; use CreateFile + _open_osfhandle from the shim instead.
 patch('src/broadcom/vulkan/v3dv_device.c', lambda s: must_sub(s, "*fd = open(path, O_RDWR | O_CLOEXEC);", "*fd = v3d_shim_open(path, O_RDWR | O_CLOEXEC);", count=2))
+
+# util_sync_provider_drm() is a NULL-returning stub without HAVE_LIBDRM; enable the real one (compiled via drm_shim.c).
+patch('src/util/u_sync_provider.h', lambda s: must_sub(s, "#if HAVE_LIBDRM\nstruct util_sync_provider * util_sync_provider_drm(int drm_fd);", "#if 1 /* windows port */\nstruct util_sync_provider * util_sync_provider_drm(int drm_fd);"))

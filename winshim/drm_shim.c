@@ -403,3 +403,9 @@ int poll(struct pollfd *fds, nfds_t n, int timeout)
 /* wsi_common_drm.c is not built on Windows; v3dv_wsi.c only asks whether two fds are the same device */
 #include <stdbool.h>
 bool wsi_common_drm_devices_equal(int fd_a, int fd_b) { (void)fd_a; (void)fd_b; return true; }
+
+/* ---------- util_sync_provider (real DRM implementation; Mesa only builds it with libdrm) ---------- */
+#ifndef DRM_CAP_SYNCOBJ_TIMELINE
+#define DRM_CAP_SYNCOBJ_TIMELINE 0x14
+#endif
+#include "util/u_sync_provider.c"
