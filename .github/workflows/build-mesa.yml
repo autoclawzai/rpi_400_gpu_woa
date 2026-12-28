@@ -71,7 +71,11 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Continue'
-          Get-ChildItem mesa\src\util -Filter *sync_provider* | % { Write-Host "DF| $($_.Name)"; Get-Content $_.FullName | % { Write-Host "DD| $_" } }
+          Get-Content mesa\src\broadcom\vulkan\v3dv_wsi.c | Select -First 90 | % { Write-Host "DD| $_" }
+          Select-String -Path mesa\src\vulkan\wsi\wsi_common.c -Pattern 'INITIALIZATION_FAILED' | % { Write-Host "DI| wsi_common.c:$($_.LineNumber): $($_.Line.Trim())" }
+          $l=Get-Content mesa\src\vulkan\wsi\wsi_common.c
+          $a=($l | Select-String '^wsi_device_init\(').LineNumber | Select -First 1
+          Write-Host "DI| wsi_device_init at $a"; ($l[($a-2)..($a+260)]) | % { Write-Host "DD| $_" }
           exit 0
       - name: Collect
         if: always()
