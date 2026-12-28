@@ -71,10 +71,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Continue'
-          $l=Get-Content mesa\src\broadcom\vulkan\v3dv_device.c
-          $a=($l | Select-String '^create_physical_device\(').LineNumber | Select -First 1
-          $b=($l | Select-String '^try_device\(const char').LineNumber | Select -First 1
-          Write-Host "DD range $a $b"; ($l[($a-3)..($b-3)]) | % { Write-Host "DD| $_" }
+          Get-Content mesa\src\broadcom\common\v3d_device_info.c | % { Write-Host "DD| $_" }
           exit 0
       - name: Collect
         if: always()
