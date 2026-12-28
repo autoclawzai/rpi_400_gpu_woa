@@ -49,7 +49,8 @@ int v3d_shim_open(const char *path, int flags, ...)
         errno = (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? ENOENT : (e == ERROR_ACCESS_DENIED ? EACCES : EIO); return -1;
     }
     fd = _open_osfhandle((intptr_t)h, _O_RDWR | _O_BINARY);
-    if (fd < 0) { CloseHandle(h); errno = EMFILE; return -1; }
+    if (fd < 0) { int e1 = errno; unsigned long de = _doserrno; shim_log("_open_osfhandle failed: errno=%d doserrno=%lu ftype=%lu handle=%p\n", e1, de, GetFileType(h), h); CloseHandle(h); errno = e1 ? e1 : EMFILE; return -1; }
+    shim_log("v3d_shim_open ok fd=%d\n", fd);
     return fd;
 }
 
