@@ -72,9 +72,9 @@ jobs:
         run: |
           $ErrorActionPreference='Continue'
           $l=Get-Content mesa\src\broadcom\vulkan\v3dv_device.c
-          $a=($l | Select-String 'try_device\(const char').LineNumber | Select -First 1
-          $b=($l | Select-String 'enumerate_devices|v3dv_EnumeratePhysicalDevices|physical_device_try_create' | Select -Last 1).LineNumber
-          Write-Host "DD range $a"; ($l[($a-1)..([Math]::Min($l.Count-1,$a+240))]) | % { Write-Host "DD| $_" }
+          $a=($l | Select-String '^create_physical_device\(').LineNumber | Select -First 1
+          $b=($l | Select-String '^try_device\(const char').LineNumber | Select -First 1
+          Write-Host "DD range $a $b"; ($l[($a-3)..($b-3)]) | % { Write-Host "DD| $_" }
           exit 0
       - name: Collect
         if: always()
