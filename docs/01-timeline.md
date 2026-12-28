@@ -12,3 +12,4 @@
 - 2026-12-04 Phase 4A: BO create/map/free from user mode works; TFU big-image layout open
 - 2026-12-04 Phase 4B: first QPU compute shader ran (M1)
 - 2026-12-15 Phase 4E start: Mesa v3dv compiles for Windows ARM64 in CI (clang-cl); link needs drm shim
+- 2026-12-28 Phase 4E M2: fresh Win11 22631 re-setup done (driver v2.3.0.0 OK); vulkan_broadcom.dll builds, loads on the Pi and enumerates the GPU: 'V3D 4.2.14.0' Vulkan 1.3.363 (docs/04-mesa-port.md)

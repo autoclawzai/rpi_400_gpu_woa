@@ -2,17 +2,30 @@
 
 Built in CI only (`.github/workflows/build-mesa.yml`, runner `windows-11-arm`, clang-cl, Mesa newest `mesa-X.Y.Z` tag, currently 26.3.1).
 
-## Status (2026-12-15)
-- `meson setup` works with `-Dvulkan-drivers=broadcom -Dplatforms=windows` (zlib and DirectX-Headers come as meson subprojects).
-- **All source files of v3dv, the v3d QPU compiler, qpu, NIR/Vulkan runtime and the Win32 WSI compile** (clang-cl, ARM64).
-- ICD manifest `broadcom_icd.aarch64.json` is generated.
-- Only the final link of the Vulkan DLL fails: undefined symbols = the libdrm-like functions and `mmap/munmap` (to be implemented by our shim), plus `vk_drm_syncobj_get_type`, `vk_drm_syncobj_copy_payloads` (Mesa builds these only for Linux) and `v3dv_cmd_buffer_copy_image_tfu`.
+## Status (2026-12-28)
+- **M2 reached:** `vulkan_broadcom.dll` (11 MB, ARM64, static CRT) builds in CI (release `mesa-latest`: dll, ICD json, `.map`, built with `-Db_ndebug=true`), loads on the Pi, and `vkEnumeratePhysicalDevices` returns **"V3D 4.2.14.0"** (vendor 0x14e4, device 0xbe485fd3, Vulkan 1.3.363) through the drm shim and v3d.sys.
+- Test harness on the Pi: `C:\ProgramData\pcmcp\gpu\vkicd-test.ps1` / `vkrun.ps1` (loads the ICD directly, no loader; log via env `V3D_SHIM_LOG`).
+
+## Problems found and fixed on the way (for future ports)
+1. clang-cl: `PUBLIC` expands to nothing -> no exports -> `/OPT:REF` removed everything (10 KB DLL). Fix: `/EXPORT:` the three `vk_icd*` entry points in link_args.
+2. Dynamic CRT/zlib DLLs missing on the Pi: `-Db_vscrt=mt -Dzlib:default_library=static`.
+3. Static UCRT's invalid-parameter handler is `__fastfail`: shim installs a handler (returns errno) + VEH logging.
+4. v3d control device has `GetFileType()==UNKNOWN`, which `_open_osfhandle` rejects: shim hands out a real CRT fd (NUL) and keeps an fd->HANDLE table; Mesa's two `open()` calls are redirected to `v3d_shim_open`.
+5. Fake DRM device exposes both primary and render node.
+6. `device_has_expected_features()` needs `SUPPORTS_CPU_QUEUE` (SUBMIT_CPU itself still ENOSYS).
+7. `util_sync_provider_drm()` is a NULL stub without `HAVE_LIBDRM` (trap at first use): header patched, `u_sync_provider.c` compiled via the shim.
+8. Win32 WSI needs a DXGI factory + DirectComposition device (not available with the basic display adapter): v3dv uses the software WSI (`.sw_device = true`).
+9. Link-map (`/MAP`) + fp-chain logging in the VEH made crashes symbolizable (`tools` scripts on the Pi: sym2/bl/imports).
+
+## Open items
+- Ethernet-guard (`C:\rpiwin\ethguard.ps1`, not ours) leaks ~1 GB/h of commit memory in its PowerShell loop; fills the pagefile after ~6 h (killed + restarted once).
 
 ## What we added
 - `winshim/include/`: stand-in headers (`sys/ioccom.h`, `sys/mman.h`, `sys/ioctl.h`, `sys/sysmacros.h`, `xf86drm.h`, `xf86drmMode.h`, `drm.h`, `poll.h`, `unistd.h`) and `win_compat.h` (force-included: `clock_gettime`, `clock_getres`, `usleep`, `asprintf`, `ssize_t`, `ARM64_FPCR`, `O_CLOEXEC`, `major/minor`).
 - `patches/mesa/winpatch.py`: source patches (drm_format_mod in vk_image.h for Windows, ELF build-id replaced by a fixed driver id in `init_uuids`). Fails loudly when an anchor is missing.
 
-## Next
+## Next (updated)
+0. Done: items 1,2 and 4 below except Vulkan loader registration. Now: vkCreateDevice + compute dispatch through v3dv, then SUBMIT_CL (4C).
 1. `winshim/drm_shim.c` (compiled into the ICD): fake render fd = handle of `\\.\V3DGpu`; map `drmIoctl(DRM_IOCTL_V3D_*)` onto v3d.sys: GET_PARAM (from IDENT regs), CREATE_BO/GET_BO_OFFSET (BO_CREATE gives the GPU VA), MMAP_BO + `mmap` (BO_MAP), SUBMIT_CSD (CSD ioctl), SUBMIT_TFU (extend the driver to take all TFU registers), WAIT_BO (jobs are synchronous so already done), GEM_CLOSE (BO_FREE), syncobj stubs (jobs finish before submit returns).
 2. Sync objects: either build `vk_drm_syncobj.c` on Windows on top of the shim, or patch v3dv to a CPU sync type.
 3. Driver side: CL submit (graphics) is still missing in v3d.sys (Phase 4C); v3dv uses CLs even for clears/copies, so compute-only Vulkan is not enough for a working v3dv.
