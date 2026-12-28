@@ -62,3 +62,12 @@ def _vkerr(s):
     s = s.replace(m.group(1), "void v3d_shim_vkerr(const char *file, int line, int err);\n" + m.group(1) + "\n   v3d_shim_vkerr(file, line, (int)error);", 1)
     return s
 patch('src/vulkan/runtime/vk_log.c', _vkerr)
+
+# Diagnostics: instrument WSI failure paths.
+def _wsi_diag(s):
+    s = _re.sub(r'return\s+VK_ERROR_INITIALIZATION_FAILED\s*;', 'return (v3d_shim_vkerr(__FILE__, __LINE__, -3), VK_ERROR_INITIALIZATION_FAILED);', s)
+    s = _re.sub(r'(if \(result != VK_SUCCESS\)\s*\n\s*)goto fail;', r'\1{ v3d_shim_vkerr(__FILE__, __LINE__, (int)result); goto fail; }', s)
+    return s
+for _f in ('wsi_common.c', 'wsi_common_win32.c', 'wsi_common_display.c', 'wsi_common_headless.c'):
+    if (root / 'src/vulkan/wsi' / _f).exists():
+        patch('src/vulkan/wsi/' + _f, _wsi_diag)

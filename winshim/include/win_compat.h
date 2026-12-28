@@ -69,3 +69,5 @@ static inline int asprintf(char **out, const char *fmt, ...)
 extern "C"
 #endif
 int v3d_shim_open(const char *path, int flags, ...);
+
+void v3d_shim_vkerr(const char *file, int line, int err);
