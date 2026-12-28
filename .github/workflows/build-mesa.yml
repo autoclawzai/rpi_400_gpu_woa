@@ -57,7 +57,7 @@ jobs:
           Set-Location mesa
           $shim = (Resolve-Path ..\winshim\include).Path -replace '\\','/'
           $env:CC = 'clang-cl'; $env:CXX = 'clang-cl'
-          meson setup build --buildtype=release -Db_vscrt=mt -Dzlib:default_library=static -Dc_args="-I$shim /FI $shim/win_compat.h" -Dcpp_args="-I$shim /FI $shim/win_compat.h" -Dgallium-drivers= -Dvulkan-drivers=broadcom -Dplatforms=windows -Dllvm=disabled -Dglx=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled -Dopengl=false -Dgbm=disabled -Dvideo-codecs= -Dbuild-tests=false -Dlibunwind=disabled -Dvalgrind=disabled 2>&1 | Tee-Object ..\meson-configure.txt
+          meson setup build --buildtype=release -Db_vscrt=mt -Db_ndebug=true -Dzlib:default_library=static -Dc_args="-I$shim /FI $shim/win_compat.h" -Dcpp_args="-I$shim /FI $shim/win_compat.h" -Dgallium-drivers= -Dvulkan-drivers=broadcom -Dplatforms=windows -Dllvm=disabled -Dglx=disabled -Degl=disabled -Dgles1=disabled -Dgles2=disabled -Dopengl=false -Dgbm=disabled -Dvideo-codecs= -Dbuild-tests=false -Dlibunwind=disabled -Dvalgrind=disabled 2>&1 | Tee-Object ..\meson-configure.txt
           Write-Host "meson setup exit $LASTEXITCODE"
       - name: Build
         shell: pwsh
