@@ -39,22 +39,39 @@ static volatile uint64_t g_sy[MAXSY];
 static volatile LONG g_syused[MAXSY];
 static volatile LONG g_inited;
 
+/* The v3d control device reports GetFileType()==FILE_TYPE_UNKNOWN, which UCRT's _open_osfhandle rejects (EINVAL).
+ * So hand out a real CRT fd (opened on NUL) and remember which device HANDLE belongs to it. */
+#define MAXDEV 32
+static struct { int fd; HANDLE h; } g_dev[MAXDEV];
+static CRITICAL_SECTION g_devcs; static volatile LONG g_devcs_init;
+static void devcs(void) { if (InterlockedCompareExchange(&g_devcs_init, 1, 0) == 0) InitializeCriticalSection(&g_devcs); }
 int v3d_shim_open(const char *path, int flags, ...)
 {
-    HANDLE h; int fd; (void)flags;
+    HANDLE h; int fd, i; (void)flags;
     if (!path) { errno = EINVAL; return -1; }
     h = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
     if (h == INVALID_HANDLE_VALUE) {
         DWORD e = GetLastError(); shim_log("v3d_shim_open(%s) CreateFile error %lu\n", path, e);
         errno = (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? ENOENT : (e == ERROR_ACCESS_DENIED ? EACCES : EIO); return -1;
     }
-    fd = _open_osfhandle((intptr_t)h, _O_RDWR | _O_BINARY);
-    if (fd < 0) { int e1 = errno; unsigned long de = _doserrno; shim_log("_open_osfhandle failed: errno=%d doserrno=%lu ftype=%lu handle=%p\n", e1, de, GetFileType(h), h); CloseHandle(h); errno = e1 ? e1 : EMFILE; return -1; }
-    shim_log("v3d_shim_open ok fd=%d\n", fd);
+    fd = _open("NUL", _O_RDWR | _O_BINARY);
+    if (fd < 0) { CloseHandle(h); errno = EMFILE; return -1; }
+    devcs(); EnterCriticalSection(&g_devcs);
+    for (i = 0; i < MAXDEV; i++) if (!g_dev[i].h) { g_dev[i].fd = fd; g_dev[i].h = h; break; }
+    LeaveCriticalSection(&g_devcs);
+    if (i == MAXDEV) { _close(fd); CloseHandle(h); errno = EMFILE; return -1; }
+    shim_log("v3d_shim_open ok fd=%d handle=%p\n", fd, h);
     return fd;
 }
 
-static HANDLE dev(int fd) { return (HANDLE)_get_osfhandle(fd); }
+static HANDLE dev(int fd)
+{
+    int i; HANDLE h = NULL;
+    devcs(); EnterCriticalSection(&g_devcs);
+    for (i = 0; i < MAXDEV; i++) if (g_dev[i].h && g_dev[i].fd == fd) { h = g_dev[i].h; break; }
+    LeaveCriticalSection(&g_devcs);
+    return h ? h : (HANDLE)_get_osfhandle(fd);
+}
 static int kio(int fd, DWORD code, void *in, DWORD il, void *out, DWORD ol)
 {
     DWORD r = 0; HANDLE h = dev(fd);
