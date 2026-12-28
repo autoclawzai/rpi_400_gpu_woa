@@ -71,3 +71,11 @@ def _wsi_diag(s):
 for _f in ('wsi_common.c', 'wsi_common_win32.c', 'wsi_common_display.c', 'wsi_common_headless.c'):
     if (root / 'src/vulkan/wsi' / _f).exists():
         patch('src/vulkan/wsi/' + _f, _wsi_diag)
+
+# Windows WSI: DXGI/DirectComposition factory is unavailable on the Pi's basic display adapter; use the software (GDI) WSI path.
+def _sw_wsi(s):
+    n, c = _re.subn(r'(\.sw_device\s*=\s*)false', r'\1true', s)
+    if not c:
+        raise SystemExit("anchor not found: .sw_device = false in v3dv_wsi.c")
+    return n
+patch('src/broadcom/vulkan/v3dv_wsi.c', _sw_wsi)
