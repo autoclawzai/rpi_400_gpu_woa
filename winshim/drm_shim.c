@@ -75,7 +75,7 @@ static HANDLE dev(int fd)
 static int kio(int fd, DWORD code, void *in, DWORD il, void *out, DWORD ol)
 {
     DWORD r = 0; HANDLE h = dev(fd);
-    if (h == INVALID_HANDLE_VALUE || !DeviceIoControl(h, code, in, il, out, ol, &r, NULL)) { errno = EIO; return -1; }
+    if (h == INVALID_HANDLE_VALUE || !DeviceIoControl(h, code, in, il, out, ol, &r, NULL)) { shim_log("DeviceIoControl 0x%lx failed gle=%lu h=%p\n", code, GetLastError(), h); errno = EIO; return -1; }
     return 0;
 }
 static void ensure_init(int fd)
@@ -144,7 +144,14 @@ static void ms_post(uint64_t ext_ptr, uint32_t out_sync)
 }
 
 /* ---------- ioctl ---------- */
+static int drmIoctl_impl(int fd, unsigned long req, void *arg);
 int drmIoctl(int fd, unsigned long req, void *arg)
+{
+    int r = drmIoctl_impl(fd, req, arg);
+    if (r) shim_log("ioctl fd=%d req=0x%lx failed errno=%d\n", fd, req, errno);
+    return r;
+}
+static int drmIoctl_impl(int fd, unsigned long req, void *arg)
 {
     ensure_init(fd);
     if (req == DRM_IOCTL_V3D_GET_PARAM) {
