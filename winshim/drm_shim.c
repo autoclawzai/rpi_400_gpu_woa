@@ -336,6 +336,20 @@ static LONG CALLBACK shim_veh(PEXCEPTION_POINTERS ep)
         char *a = (char *)ep->ExceptionRecord->ExceptionAddress;
         shim_log("EXCEPTION 0x%08lx at %p (%s +0x%llx)\n", c, a, (a >= g_modbase && a < g_modbase + g_modsize) ? "icd" : "other", (unsigned long long)(a - g_modbase));
         shim_bt("exception");
+#if defined(_M_ARM64)
+        {
+            CONTEXT *cx = ep->ContextRecord; ULONG_PTR fp = (ULONG_PTR)cx->Fp; int k;
+            #define RVAOF(x) ((char *)(x) >= g_modbase && (char *)(x) < g_modbase + g_modsize ? (long long)((char *)(x) - g_modbase) : -1LL)
+            shim_log("ctx pc=+0x%llx lr=+0x%llx (raw lr=%p)\nfp-chain:", RVAOF(cx->Pc), RVAOF(cx->Lr), (void *)cx->Lr);
+            for (k = 0; k < 24 && fp && !(fp & 7); k++) {
+                ULONG_PTR fr[2]; SIZE_T got = 0;
+                if (!ReadProcessMemory(GetCurrentProcess(), (void *)fp, fr, sizeof fr, &got) || got != sizeof fr) break;
+                if (RVAOF(fr[1]) >= 0) shim_log(" +0x%llx", RVAOF(fr[1])); else shim_log(" %p", (void *)fr[1]);
+                if (fr[0] <= fp) break; fp = fr[0];
+            }
+            shim_log("\n");
+        }
+#endif
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
