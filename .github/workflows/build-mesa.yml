@@ -71,11 +71,12 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Continue'
-          Get-Content mesa\src\broadcom\vulkan\v3dv_wsi.c | Select -First 90 | % { Write-Host "DD| $_" }
-          Select-String -Path mesa\src\vulkan\wsi\wsi_common.c -Pattern 'INITIALIZATION_FAILED' | % { Write-Host "DI| wsi_common.c:$($_.LineNumber): $($_.Line.Trim())" }
-          $l=Get-Content mesa\src\vulkan\wsi\wsi_common.c
-          $a=($l | Select-String '^wsi_device_init\(').LineNumber | Select -First 1
-          Write-Host "DI| wsi_device_init at $a"; ($l[($a-2)..($a+260)]) | % { Write-Host "DD| $_" }
+          Get-ChildItem mesa\src\vulkan\wsi -Filter *win32* | % { Write-Host "DF| $($_.Name)" }
+          $f=(Get-ChildItem mesa\src\vulkan\wsi -Filter 'wsi_common_win32.c*' | Select -First 1).FullName
+          $l=Get-Content $f
+          $a=($l | Select-String 'wsi_win32_init_wsi\(').LineNumber | Select -First 1
+          Write-Host "DF| init at $a of $f"; ($l[($a-2)..($a+70)]) | % { Write-Host "DD| $_" }
+          Select-String -Path $f -Pattern 'INITIALIZATION_FAILED' | % { Write-Host "DI| $($_.LineNumber): $($_.Line.Trim())" }
           exit 0
       - name: Collect
         if: always()
