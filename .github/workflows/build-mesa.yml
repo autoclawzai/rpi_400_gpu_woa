@@ -71,7 +71,10 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Continue'
-          Get-Content mesa\src\broadcom\common\v3d_device_info.c | % { Write-Host "DD| $_" }
+          $l=Get-Content mesa\src\vulkan\runtime\vk_drm_syncobj.c
+          $a=($l | Select-String 'vk_drm_syncobj_get_type\(int').LineNumber | Select -First 1
+          Write-Host "DD range $a"; ($l[($a-2)..([Math]::Min($l.Count-1,$a+60))]) | % { Write-Host "DD| $_" }
+          Select-String -Path mesa\src\vulkan\runtime\vk_drm_syncobj.c -Pattern 'UNREACHABLE|unreachable|abort|assert\(|STATIC_ASSERT' | % { Write-Host "DA| $($_.LineNumber): $($_.Line.Trim())" }
           exit 0
       - name: Collect
         if: always()
