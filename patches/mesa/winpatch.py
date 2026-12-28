@@ -42,3 +42,6 @@ patch('src/broadcom/vulkan/v3dv_meta_copy.c', lambda s: must_sub(s, "inline bool
 
 # clang-cl: PUBLIC expands to nothing, so nothing is exported and /OPT:REF drops the whole driver. Export the ICD entry points explicitly.
 patch('src/broadcom/vulkan/meson.build', lambda s: must_sub(s, "link_args : [vulkan_icd_link_args,", "link_args : ['/EXPORT:vk_icdGetInstanceProcAddr', '/EXPORT:vk_icdNegotiateLoaderICDInterfaceVersion', '/EXPORT:vk_icdGetPhysicalDeviceProcAddr', '/MAP:vulkan_broadcom.map', vulkan_icd_link_args,"))
+
+# CRT _open() on the \\.\V3DGpu device path fails with EACCES; use CreateFile + _open_osfhandle from the shim instead.
+patch('src/broadcom/vulkan/v3dv_device.c', lambda s: must_sub(s, "*fd = open(path, O_RDWR | O_CLOEXEC);", "*fd = v3d_shim_open(path, O_RDWR | O_CLOEXEC);", count=2))

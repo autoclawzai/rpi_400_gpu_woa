@@ -64,3 +64,8 @@ static inline int asprintf(char **out, const char *fmt, ...)
     va_list ap; int n; va_start(ap, fmt); n = vasprintf(out, fmt, ap); va_end(ap); return n;
 }
 #endif
+
+#ifdef __cplusplus
+extern "C"
+#endif
+int v3d_shim_open(const char *path, int flags, ...);

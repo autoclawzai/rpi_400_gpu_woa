@@ -20,6 +20,7 @@
 #include "sys/ioctl.h"
 #include "poll.h"
 
+static void shim_log(const char *fmt, ...);
 #define KCODE(fn) CTL_CODE(0x8000, (fn), METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define K_BO_CREATE KCODE(0x810)
 #define K_BO_MAP    KCODE(0x811)
@@ -37,6 +38,20 @@ static void *g_bomap[MAXBO];
 static volatile uint64_t g_sy[MAXSY];
 static volatile LONG g_syused[MAXSY];
 static volatile LONG g_inited;
+
+int v3d_shim_open(const char *path, int flags, ...)
+{
+    HANDLE h; int fd; (void)flags;
+    if (!path) { errno = EINVAL; return -1; }
+    h = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError(); shim_log("v3d_shim_open(%s) CreateFile error %lu\n", path, e);
+        errno = (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) ? ENOENT : (e == ERROR_ACCESS_DENIED ? EACCES : EIO); return -1;
+    }
+    fd = _open_osfhandle((intptr_t)h, _O_RDWR | _O_BINARY);
+    if (fd < 0) { CloseHandle(h); errno = EMFILE; return -1; }
+    return fd;
+}
 
 static HANDLE dev(int fd) { return (HANDLE)_get_osfhandle(fd); }
 static int kio(int fd, DWORD code, void *in, DWORD il, void *out, DWORD ol)
