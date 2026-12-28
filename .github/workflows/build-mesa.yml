@@ -66,16 +66,15 @@ jobs:
           Set-Location mesa
           meson compile -C build --ninja-args=-k0 ${{ inputs.target }} 2>&1 | Tee-Object ..\meson-build.txt
           Write-Host "meson compile exit $LASTEXITCODE"
-      - name: Dump open logic
+      - name: Dump device logic
         if: always()
         shell: pwsh
         run: |
           $ErrorActionPreference='Continue'
-          $files = Get-ChildItem mesa\src\broadcom\vulkan\*.c, mesa\src\vulkan\wsi\*.c, mesa\src\vulkan\runtime\*.c, mesa\src\util\*.c
-          Select-String -Path $files -Pattern '\bopen\(|Opening %s' | Select -First 25 | % { Write-Host "OP| $($_.Path | Split-Path -Leaf):$($_.LineNumber): $($_.Line.Trim())" }
-          $f='mesa\src\broadcom\vulkan\v3dv_device.c'; $l=Get-Content $f
-          $n=($l | Select-String 'Opening %s failed').LineNumber | Select -First 1
-          if ($n) { Write-Host "OPCTX $n"; ($l[([Math]::Max(0,$n-45))..($n+5)]) | % { Write-Host "OC| $_" } }
+          $l=Get-Content mesa\src\broadcom\vulkan\v3dv_device.c
+          $a=($l | Select-String 'try_device\(const char').LineNumber | Select -First 1
+          $b=($l | Select-String 'enumerate_devices|v3dv_EnumeratePhysicalDevices|physical_device_try_create' | Select -Last 1).LineNumber
+          Write-Host "DD range $a"; ($l[($a-1)..([Math]::Min($l.Count-1,$a+240))]) | % { Write-Host "DD| $_" }
           exit 0
       - name: Collect
         if: always()
