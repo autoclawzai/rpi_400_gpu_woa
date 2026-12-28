@@ -250,7 +250,8 @@ int drmGetDevices2(uint32_t flags, drmDevicePtr devices[], int max_devices)
     d = (drmDevicePtr)calloc(1, sizeof *d);
     d->nodes = (char **)calloc(DRM_NODE_MAX, sizeof(char *));
     d->nodes[DRM_NODE_RENDER] = _strdup("\\\\.\\V3DGpu");
-    d->available_nodes = 1 << DRM_NODE_RENDER;
+    d->nodes[DRM_NODE_PRIMARY] = _strdup("\\\\.\\V3DGpu");
+    d->available_nodes = (1 << DRM_NODE_RENDER) | (1 << DRM_NODE_PRIMARY);
     d->bustype = DRM_BUS_PLATFORM;
     d->businfo.platform = (drmPlatformBusInfoPtr)calloc(1, sizeof(drmPlatformBusInfo));
     strcpy(d->businfo.platform->fullname, "fec00000.v3d");
@@ -263,7 +264,7 @@ int drmGetDevices2(uint32_t flags, drmDevicePtr devices[], int max_devices)
 void drmFreeDevices(drmDevicePtr devices[], int count)
 {
     int i; for (i = 0; i < count; i++) { drmDevicePtr d = devices[i]; if (!d) continue;
-        free(d->nodes[DRM_NODE_RENDER]); free(d->nodes); free(d->businfo.platform);
+        free(d->nodes[DRM_NODE_RENDER]); free(d->nodes[DRM_NODE_PRIMARY]); free(d->nodes); free(d->businfo.platform);
         free(d->deviceinfo.platform->compatible[0]); free(d->deviceinfo.platform->compatible); free(d->deviceinfo.platform); free(d); }
 }
 int drmPrimeHandleToFD(int fd, uint32_t handle, uint32_t flags, int *prime_fd) { (void)fd; (void)handle; (void)flags; (void)prime_fd; errno = ENOSYS; return -1; }
