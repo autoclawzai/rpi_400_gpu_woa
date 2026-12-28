@@ -165,9 +165,10 @@ static int drmIoctl_impl(int fd, unsigned long req, void *arg)
         case DRM_V3D_PARAM_V3D_CORE0_IDENT1: if (rd(fd, 1, 0x04, &v)) return -1; break;
         case DRM_V3D_PARAM_V3D_CORE0_IDENT2: if (rd(fd, 1, 0x08, &v)) return -1; break;
         case DRM_V3D_PARAM_SUPPORTS_TFU: case DRM_V3D_PARAM_SUPPORTS_CSD: case DRM_V3D_PARAM_SUPPORTS_CACHE_FLUSH:
-        case DRM_V3D_PARAM_SUPPORTS_MULTISYNC_EXT: v = 1; break;
+        case DRM_V3D_PARAM_SUPPORTS_MULTISYNC_EXT: case DRM_V3D_PARAM_SUPPORTS_CPU_QUEUE: v = 1; break;
         default: v = 0; break;                       /* perfmon, cpu queue, reset counters: not supported */
         }
+        shim_log("GET_PARAM %u = 0x%x\n", (unsigned)p->param, v);
         p->value = v; return 0;
     }
     if (req == DRM_IOCTL_V3D_CREATE_BO) {
