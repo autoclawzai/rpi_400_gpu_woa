@@ -409,3 +409,5 @@ bool wsi_common_drm_devices_equal(int fd_a, int fd_b) { (void)fd_a; (void)fd_b; 
 #define DRM_CAP_SYNCOBJ_TIMELINE 0x14
 #endif
 #include "util/u_sync_provider.c"
+
+void v3d_shim_vkerr(const char *file, int line, int err) { shim_log("vk_error %d at %s:%d\n", err, file ? file : "?", line); }

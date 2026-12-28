@@ -48,3 +48,17 @@ patch('src/broadcom/vulkan/v3dv_device.c', lambda s: must_sub(s, "*fd = open(pat
 
 # util_sync_provider_drm() is a NULL-returning stub without HAVE_LIBDRM; enable the real one (compiled via drm_shim.c).
 patch('src/util/u_sync_provider.h', lambda s: must_sub(s, "#if HAVE_LIBDRM\nstruct util_sync_provider * util_sync_provider_drm(int drm_fd);", "#if 1 /* windows port */\nstruct util_sync_provider * util_sync_provider_drm(int drm_fd);"))
+
+# Diagnostics: log every vk_error()/vk_errorf() (file:line, code) through the shim log (V3D_SHIM_LOG).
+import re as _re
+def _vkerr(s):
+    m = _re.search(r'(VkResult\s*\n__vk_errorf\((?P<args>[^)]*)\)\s*\{)', s)
+    if not m:
+        raise SystemExit("anchor not found: __vk_errorf definition")
+    args = m.group('args')
+    for n in ('error', 'file', 'line'):
+        if not _re.search(r'\b' + n + r'\b', args):
+            raise SystemExit(f"__vk_errorf has no param {n}: {args}")
+    s = s.replace(m.group(1), "void v3d_shim_vkerr(const char *file, int line, int err);\n" + m.group(1) + "\n   v3d_shim_vkerr(file, line, (int)error);", 1)
+    return s
+patch('src/vulkan/runtime/vk_log.c', _vkerr)
