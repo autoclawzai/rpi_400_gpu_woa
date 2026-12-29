@@ -71,10 +71,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Continue'
-          $f='mesa\src\broadcom\vulkan\v3dv_queue.c'; $l=Get-Content $f
-          Select-String -Path $f -Pattern 'DEVICE_LOST|return result|VK_ERROR' | % { Write-Host "DA| $($_.LineNumber): $($_.Line.Trim())" }
-          $a=($l | Select-String '^v3dv_queue_driver_submit\(').LineNumber | Select -First 1
-          Write-Host "DA| driver_submit at $a"; ($l[($a-2)..([Math]::Min($l.Count-1,$a+120))]) | % { Write-Host "DD| $_" }
+          $l=Get-Content mesa\src\broadcom\vulkan\v3dv_queue.c
+          Write-Host 'DA| part1'; ($l[1040..1097]) | % { Write-Host "DD| $_" }
+          Write-Host 'DA| part2'; ($l[1210..1262]) | % { Write-Host "DD| $_" }
           exit 0
       - name: Collect
         if: always()
