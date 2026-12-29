@@ -111,7 +111,7 @@ static int sy_wait(const uint32_t *h, const uint64_t *pts, uint32_t n, int64_t a
             if (h[i] && h[i] < MAXSY && g_sy[h[i]] >= need) { ok++; if (any < 0) any = (int)i; }
         }
         if ((flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL) ? ok == n : ok > 0) { if (first) *first = any < 0 ? 0 : (uint32_t)any; return 0; }
-        if (now_ns() >= abs_timeout_ns) { errno = ETIME; return -1; }
+        if (now_ns() >= abs_timeout_ns) { shim_log("sy_wait TIMEOUT n=%u flags=0x%x h0=%u val0=%llu need0=%llu\n", n, flags, n ? h[0] : 0, n && h[0] < MAXSY ? (unsigned long long)g_sy[h[0]] : 0ULL, pts ? (unsigned long long)pts[0] : 1ULL); errno = ETIME; return -1; }
         Sleep(1);
     }
 }

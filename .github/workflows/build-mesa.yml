@@ -71,12 +71,10 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Continue'
-          Get-ChildItem mesa\src\vulkan\wsi -Filter *win32* | % { Write-Host "DF| $($_.Name)" }
-          $f=(Get-ChildItem mesa\src\vulkan\wsi -Filter 'wsi_common_win32.c*' | Select -First 1).FullName
-          $l=Get-Content $f
-          $a=($l | Select-String 'wsi_win32_init_wsi\(').LineNumber | Select -First 1
-          Write-Host "DF| init at $a of $f"; ($l[($a-2)..($a+70)]) | % { Write-Host "DD| $_" }
-          Select-String -Path $f -Pattern 'INITIALIZATION_FAILED' | % { Write-Host "DI| $($_.LineNumber): $($_.Line.Trim())" }
+          $f='mesa\src\broadcom\vulkan\v3dv_queue.c'; $l=Get-Content $f
+          Select-String -Path $f -Pattern 'DEVICE_LOST|return result|VK_ERROR' | % { Write-Host "DA| $($_.LineNumber): $($_.Line.Trim())" }
+          $a=($l | Select-String '^v3dv_queue_driver_submit\(').LineNumber | Select -First 1
+          Write-Host "DA| driver_submit at $a"; ($l[($a-2)..([Math]::Min($l.Count-1,$a+120))]) | % { Write-Host "DD| $_" }
           exit 0
       - name: Collect
         if: always()
