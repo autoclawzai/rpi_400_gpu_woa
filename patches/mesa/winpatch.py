@@ -59,7 +59,12 @@ def _vkerr(s):
     for n in ('error', 'file', 'line'):
         if not _re.search(r'\b' + n + r'\b', args):
             raise SystemExit(f"__vk_errorf has no param {n}: {args}")
-    s = s.replace(m.group(1), "void v3d_shim_vkerr(const char *file, int line, int err);\n" + m.group(1) + "\n   v3d_shim_vkerr(file, line, (int)error);", 1)
+    fm = _re.search(r'(\w+)\s*,\s*\.\.\.\s*$', args.strip())
+    msg = ""
+    if fm:
+        fmt = fm.group(1)
+        msg = "\n   { va_list _ap; char _b[400]; va_start(_ap, %s); vsnprintf(_b, sizeof _b, %s, _ap); va_end(_ap); v3d_shim_vkmsg(_b); }" % (fmt, fmt)
+    s = s.replace(m.group(1), "#include <stdarg.h>\n#include <stdio.h>\nvoid v3d_shim_vkerr(const char *file, int line, int err);\nvoid v3d_shim_vkmsg(const char *m);\n" + m.group(1) + "\n   v3d_shim_vkerr(file, line, (int)error);" + msg, 1)
     return s
 patch('src/vulkan/runtime/vk_log.c', _vkerr)
 

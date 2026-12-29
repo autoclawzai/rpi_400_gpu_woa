@@ -201,6 +201,7 @@ static int drmIoctl_impl(int fd, unsigned long req, void *arg)
         for (i = 0; i < 7; i++) in[i] = a->cfg[i];
         in[7] = 2000;
         if (kio(fd, K_CSD, in, sizeof in, out, sizeof out)) return -1;
+        shim_log("SUBMIT_CSD status=%u csd=%u/%u coreSts=0x%x usec=%u\n", out[0], out[1], out[2], out[3], out[4]);
         if (out[0]) { errno = EIO; return -1; }
         ms_post(a->extensions, a->out_sync);
         return 0;
@@ -411,3 +412,5 @@ bool wsi_common_drm_devices_equal(int fd_a, int fd_b) { (void)fd_a; (void)fd_b; 
 #include "util/u_sync_provider.c"
 
 void v3d_shim_vkerr(const char *file, int line, int err) { shim_log("vk_error %d at %s:%d\n", err, file ? file : "?", line); }
+
+void v3d_shim_vkmsg(const char *m) { shim_log("  vk msg: %s\n", m); }
