@@ -84,3 +84,11 @@ def _sw_wsi(s):
         raise SystemExit("anchor not found: .sw_device = false in v3dv_wsi.c")
     return n
 patch('src/broadcom/vulkan/v3dv_wsi.c', _sw_wsi)
+
+# Diagnostics: log the driver_submit result code.
+def _qsub(s):
+    n, c = _re.subn(r'((\w+)\s*=\s*queue->driver_submit\(queue, submit\);)', r'\1\n   v3d_shim_vkmsg_i("queue->driver_submit result", (int)\2);', s, count=1)
+    if not c:
+        raise SystemExit("anchor not found: queue->driver_submit")
+    return "void v3d_shim_vkmsg_i(const char *m, int v);\n" + n
+patch('src/vulkan/runtime/vk_queue.c', _qsub)

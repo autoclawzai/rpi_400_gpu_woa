@@ -111,7 +111,9 @@ int main(int argc, char **argv)
     VkFence fence; STEP("vkCreateFence", vkCreateFence(dev, &fci, NULL, &fence));
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, 1, &cb };
     STEP("vkQueueSubmit (CSD)", vkQueueSubmit(q, 1, &si, fence));
-    STEP("vkWaitForFences", vkWaitForFences(dev, 1, &fence, VK_TRUE, 5000000000ull));
+    { VkResult wr = vkWaitForFences(dev, 1, &fence, VK_TRUE, 5000000000ull);
+      printf("%-34s -> %d%s\n", "vkWaitForFences", (int)wr, wr ? "  <== FAILED (dumping buffer anyway)" : ""); fflush(stdout);
+      if (wr) { for (int i = 0; i < 4; i++) printf("  buf[%d]=0x%08x\n", i, p[i]); } }
 
     int bad = 0;
     for (int i = 0; i < N; i++) { uint32_t want = (uint32_t)i * 3u + 0xCAFE0000u; if (p[i] != want) { if (bad < 8) printf("  mismatch [%d] got 0x%08x want 0x%08x\n", i, p[i], want); bad++; } }
