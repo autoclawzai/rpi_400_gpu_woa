@@ -143,6 +143,7 @@ static void ms_post(uint64_t ext_ptr, uint32_t out_sync)
     }
 }
 
+static int sf_new(void);
 /* ---------- ioctl ---------- */
 static int drmIoctl_impl(int fd, unsigned long req, void *arg);
 int drmIoctl(int fd, unsigned long req, void *arg)
@@ -218,6 +219,11 @@ static int drmIoctl_impl(int fd, unsigned long req, void *arg)
     }
     if (req == DRM_IOCTL_V3D_SUBMIT_CL || req == DRM_IOCTL_V3D_SUBMIT_CPU) { errno = ENOSYS; return -1; }   /* not in v3d.sys yet */
 
+    /* SYNC_IOC_MERGE (sync_merge() from util/libsync.h): ioctl group '>' number 3 */
+    if (((req >> 8) & 0xff) == '>' && (req & 0xff) == 3) {
+        struct { char name[32]; int32_t fd2; int32_t fence; uint32_t flags; uint32_t pad; } *m = arg;
+        int f = sf_new(); if (f < 0) { errno = EMFILE; return -1; } m->fence = f; return 0;
+    }
     /* syncobj emulation */
     if (req == DRM_IOCTL_SYNCOBJ_CREATE) { struct drm_syncobj_create *a = arg; a->handle = sy_new((a->flags & DRM_SYNCOBJ_CREATE_SIGNALED) != 0); if (!a->handle) { errno = ENOMEM; return -1; } return 0; }
     if (req == DRM_IOCTL_SYNCOBJ_DESTROY) { struct drm_syncobj_destroy *a = arg; if (a->handle && a->handle < MAXSY) { g_sy[a->handle] = 0; g_syused[a->handle] = 0; } return 0; }
@@ -288,8 +294,10 @@ int drmSyncobjQuery(int fd, uint32_t *h, uint64_t *p, uint32_t n) { struct drm_s
 int drmSyncobjQuery2(int fd, uint32_t *h, uint64_t *p, uint32_t n, uint32_t flags) { (void)flags; return drmSyncobjQuery(fd, h, p, n); }
 int drmSyncobjTransfer(int fd, uint32_t dh, uint64_t dp, uint32_t sh, uint64_t sp, uint32_t flags) { struct drm_syncobj_transfer a = { sh, dh, sp, dp, flags, 0 }; return drmIoctl(fd, DRM_IOCTL_SYNCOBJ_TRANSFER, &a); }
 int drmSyncobjTimelineSignal(int fd, const uint32_t *h, uint64_t *p, uint32_t n) { struct drm_syncobj_timeline_array a = { (uintptr_t)h, (uintptr_t)p, n, 0 }; return drmIoctl(fd, DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL, &a); }
-int drmSyncobjExportSyncFile(int fd, uint32_t handle, int *sync_file_fd) { (void)fd; (void)handle; (void)sync_file_fd; errno = ENOSYS; return -1; }
-int drmSyncobjImportSyncFile(int fd, uint32_t handle, int sync_file_fd) { (void)fd; (void)handle; (void)sync_file_fd; errno = ENOSYS; return -1; }
+/* sync_file emulation: all jobs complete before submit returns, so a sync file is just a closable placeholder fd. */
+static int sf_new(void) { return _open("NUL", _O_RDWR | _O_BINARY); }
+int drmSyncobjExportSyncFile(int fd, uint32_t handle, int *sync_file_fd) { (void)fd; (void)handle; int f = sf_new(); if (f < 0) { errno = EMFILE; return -1; } *sync_file_fd = f; return 0; }
+int drmSyncobjImportSyncFile(int fd, uint32_t handle, int sync_file_fd) { (void)fd; (void)sync_file_fd; sy_signal(handle, 1); return 0; }
 int drmSyncobjHandleToFD(int fd, uint32_t handle, int *obj_fd) { (void)fd; (void)handle; (void)obj_fd; errno = ENOSYS; return -1; }
 int drmSyncobjFDToHandle(int fd, int obj_fd, uint32_t *handle) { (void)fd; (void)obj_fd; (void)handle; errno = ENOSYS; return -1; }
 drmModeResPtr drmModeGetResources(int fd) { (void)fd; return NULL; }
