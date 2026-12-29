@@ -107,6 +107,10 @@ jobs:
           Copy-Item (Join-Path $dll.DirectoryName 'broadcom_icd.aarch64.json') rel\ -ErrorAction SilentlyContinue
           Get-ChildItem mesa\build -Recurse -Filter vulkan_broadcom.map | Select -First 1 | % { Copy-Item $_.FullName rel\; Write-Host "packed map $($_.Length)" }
           Get-ChildItem mesa\build -Recurse -Filter z-1.dll | Select -First 1 | % { Copy-Item $_.FullName rel\; Write-Host 'packed z-1.dll' }
+          Write-Host '--- building vkcompute.exe'
+          & clang-cl /nologo /MT /O1 /Imesa\include /Itests\vk tests\vk\vkcompute.c /Fe:rel\vkcompute.exe /link /nologo 2>&1 | Out-String | Write-Host
+          if (-not (Test-Path rel\vkcompute.exe)) { Write-Host 'vkcompute.exe build FAILED' }
+          Copy-Item tests\vk\fill.comp rel\ -ErrorAction SilentlyContinue
           & llvm-readobj --coff-imports $dll.FullName | Select-String 'Name: .*\.dll' | % { Write-Host "IMP| $_" }
           Compress-Archive rel\* mesa-pkg.zip -Force
           gh release delete mesa-latest --yes --cleanup-tag 2>$null
