@@ -38,3 +38,6 @@ Last two bugs: (a) v3dv's `merge_syncobjs()` uses sync_file export/import and `S
 
 ## M4 (2026-12-30): graphics CL path
 SUBMIT_CL (IOCTL 0x817) runs bin on CT0 (FLDONE) and render on CT1 (FRDONE), overflow BOs on OUTOMEM, reset on hang. tests/vk/vkgfx.c: fill, copy, image clear, render-pass clear all PASS on the Pi 400. Remaining for 4C: SUBMIT_CPU in user mode, TFU large-image layout, pipeline draw (triangle) test, depth/MSAA/texture tests.
+
+## M5 (2026-12-30): first triangle
+vktri.exe: vkCreateGraphicsPipelines + vkCmdDraw run on the VideoCore VI through v3d.sys SUBMIT_CL; readback matches the expected top-left half triangle exactly. Next for 4C: depth buffer, MSAA, texture sampling/descriptor sets, vertex buffers, SUBMIT_CPU (queries/indirect), TFU large-image layout.
