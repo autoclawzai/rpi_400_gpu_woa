@@ -1,0 +1,74 @@
+# Builds the Khronos Vulkan loader (vulkan-1.dll) for Windows ARM64 + vkenum.exe (+ vulkaninfo.exe if it builds)
+# and publishes release "loader-latest" (loader-pkg.zip).
+name: build-loader
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Vulkan-Loader tag (empty = newest v1.4.N)
+        default: ''
+jobs:
+  loader:
+    runs-on: windows-11-arm
+    permissions:
+      contents: write
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - uses: ilammy/msvc-dev-cmd@v1
+        with: { arch: arm64 }
+      - name: Tools
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          choco install ninja cmake -y --no-progress 2>&1 | Out-Null
+          Get-Command cl, cmake, ninja, python | Format-Table Name, Source
+      - name: Build headers + loader
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = '${{ inputs.tag }}'
+          if (-not $tag) {
+            $tag = git ls-remote --tags --refs https://github.com/KhronosGroup/Vulkan-Loader.git 'v1.4.*' | % { ($_ -split "`t")[1] -replace 'refs/tags/','' } | ? { $_ -match '^v1\.4\.\d+$' } | Sort-Object { [int]($_ -replace 'v1\.4\.','') } | Select -Last 1
+          }
+          Write-Host "Vulkan tag: $tag"
+          "VKTAG=$tag" | Out-File -Append $env:GITHUB_ENV
+          git clone --depth 1 --branch $tag https://github.com/KhronosGroup/Vulkan-Headers.git Vulkan-Headers
+          git clone --depth 1 --branch $tag https://github.com/KhronosGroup/Vulkan-Loader.git Vulkan-Loader
+          $inst = Join-Path $PWD 'inst'
+          cmake -S Vulkan-Headers -B hb -G Ninja "-DCMAKE_INSTALL_PREFIX=$inst"
+          cmake --install hb
+          cmake -S Vulkan-Loader -B lb -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_INSTALL_PREFIX=$inst" "-DCMAKE_PREFIX_PATH=$inst" "-DVULKAN_HEADERS_INSTALL_DIR=$inst" -DUPDATE_DEPS=OFF -DBUILD_TESTS=OFF -DUSE_MASM=OFF -DUSE_GAS=OFF
+          cmake --build lb
+          cmake --install lb
+          Get-ChildItem $inst -Recurse -Include vulkan-1.* | % { Write-Host ("OUT {0} {1}" -f $_.FullName, $_.Length) }
+      - name: Build vkenum
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force rel | Out-Null
+          $dll = Get-ChildItem inst -Recurse -Filter vulkan-1.dll | Select -First 1
+          if (-not $dll) { throw 'vulkan-1.dll missing' }
+          Copy-Item $dll.FullName rel\
+          & cl /nologo /MT /O1 /I inst\include tests\vk\vkenum.c /Fe:rel\vkenum.exe /link /nologo 2>&1 | Out-String | Write-Host
+          if (-not (Test-Path rel\vkenum.exe)) { throw 'vkenum build failed' }
+          llvm-readobj --file-headers rel\vulkan-1.dll 2>$null | Select-String 'Machine' | Write-Host
+      - name: Build vulkaninfo (optional)
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git clone --depth 1 --branch $env:VKTAG https://github.com/KhronosGroup/Vulkan-Tools.git Vulkan-Tools
+          $inst = Join-Path $PWD 'inst'
+          cmake -S Vulkan-Tools -B tb -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_PREFIX_PATH=$inst" "-DVULKAN_HEADERS_INSTALL_DIR=$inst" "-DVULKAN_LOADER_INSTALL_DIR=$inst" -DUPDATE_DEPS=OFF -DBUILD_CUBE=OFF -DBUILD_ICD=OFF -DBUILD_WSI_XCB_SUPPORT=OFF -DBUILD_WSI_XLIB_SUPPORT=OFF -DBUILD_WSI_WAYLAND_SUPPORT=OFF
+          cmake --build tb --target vulkaninfo
+          $vi = Get-ChildItem tb -Recurse -Filter vulkaninfo.exe | Select -First 1
+          if ($vi) { Copy-Item $vi.FullName rel\; Write-Host "packed vulkaninfo $($vi.Length)" }
+      - name: Publish
+        shell: pwsh
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          Compress-Archive rel\* loader-pkg.zip -Force
+          gh release delete loader-latest --yes --cleanup-tag 2>$null
+          gh release create loader-latest loader-pkg.zip --title loader-latest --notes "Vulkan loader $env:VKTAG ARM64 build ${{ github.sha }}"
