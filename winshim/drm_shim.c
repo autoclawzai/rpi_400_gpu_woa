@@ -214,6 +214,7 @@ static int drmIoctl_impl(int fd, unsigned long req, void *arg)
         in[0] = a->icfg; in[1] = a->iia; in[2] = a->iis; in[3] = a->ica; in[4] = a->iua; in[5] = a->ioa; in[6] = a->ios;
         in[7] = a->coef[0]; in[8] = a->coef[1]; in[9] = a->coef[2]; in[10] = a->coef[3]; in[11] = 1000;
         if (kio(fd, K_TFU_RAW, in, sizeof in, out, sizeof out)) return -1;
+        shim_log("SUBMIT_TFU status=0x%x icfg=%x iia=%x iis=%x ica=%x iua=%x ioa=%x ios=%x usec=%u\n", out[0], in[0], in[1], in[2], in[3], in[4], in[5], in[6], out[4]);
         if (out[0]) { errno = EIO; return -1; }
         ms_post(a->extensions, a->out_sync);
         return 0;
