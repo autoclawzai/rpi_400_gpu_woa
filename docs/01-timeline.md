@@ -14,3 +14,4 @@
 - 2026-12-15 Phase 4E start: Mesa v3dv compiles for Windows ARM64 in CI (clang-cl); link needs drm shim
 - 2026-12-28 Phase 4E M2: fresh Win11 22631 re-setup done (driver v2.3.0.0 OK); vulkan_broadcom.dll builds, loads on the Pi and enumerates the GPU: 'V3D 4.2.14.0' Vulkan 1.3.363 (docs/04-mesa-port.md)
 - 2026-12-30 Phase 4E M3: Vulkan compute end to end on the Pi: GLSL->SPIR-V->NIR->QPU compiled on Windows, vkQueueSubmit -> CSD on V3D 4.2, fence signals, buffer 64/64 correct (tests/vk/vkcompute.c, docs/04-mesa-port.md)
+- 2026-12-30 Phase 4C started: v3d.sys IOCTL 0x817 SUBMIT_CL (binner on CT0 until FLDONE, renderer on CT1 until FRDONE, OUTOMEM served with 256 KB overflow BOs via BPOA/BPOS, MMU/GMP fault detection, reset on hang). Shim maps DRM_IOCTL_V3D_SUBMIT_CL; BO table raised to 256. New test tests/vk/vkgfx.c (fill, copy, image clear, render-pass clear). CI builds OK (driver + mesa-latest with vkgfx.exe). NOT yet run on the Pi: MCP gateway returned 502.
