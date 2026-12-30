@@ -2,6 +2,7 @@
  * Each step prints its name BEFORE the call, so the last line printed before a crash names the culprit.
  * Usage: vkprobe.exe [path\to\vulkan-1.dll] */
 #define VK_NO_PROTOTYPES
+#define VK_USE_PLATFORM_WIN32_KHR
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
@@ -86,5 +87,43 @@ int main(int argc, char **argv)
       VkExternalFenceProperties fo = { VK_STRUCTURE_TYPE_EXTERNAL_FENCE_PROPERTIES }; vkGetPhysicalDeviceExternalFenceProperties(pd, &fi, &fo);
       VkPhysicalDeviceExternalSemaphoreInfo se = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO, NULL, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT };
       VkExternalSemaphoreProperties so = { VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES }; vkGetPhysicalDeviceExternalSemaphoreProperties(pd, &se, &so); }
+
+    /* ---- feature ext structs one by one ---- */
+    { VkStructureType t[] = { 1000044003,1000059000,1000063000,1000083000,1000094000,1000120000,1000241000,1000253000,1000258000,1000261000,1000267000,1000275000,1000276000,
+        1000286000,1000287002,1000224000,1000225000,1000226000,1000297000,1000335000,1000339000,1000340000,1000352000,1000381000,1000391000,1000411000,1000418000,1000425000,
+        1000433000,1000444000,1000455000,1000458000,1000466000,1000268000,1000326000,1000270000,1000271000,1000185000,1000245000,1000321000 };
+      for (unsigned i = 0; i < sizeof t / sizeof *t; i++) {
+        char nm[64]; snprintf(nm, sizeof nm, "Features2 + chain struct #%u (type %d)", i, (int)t[i]); STEP(nm);
+        struct { VkStructureType s; void *p; char pad[512]; } st; memset(&st, 0, sizeof st); st.s = t[i];
+        VkPhysicalDeviceFeatures2 f = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &st }; vkGetPhysicalDeviceFeatures2(pd, &f);
+      } }
+    /* ---- WSI: second instance with surface extensions ---- */
+    { const char *ex[] = { "VK_KHR_surface", "VK_KHR_win32_surface", "VK_KHR_get_surface_capabilities2", "VK_EXT_surface_maintenance1", "VK_KHR_get_physical_device_properties2" };
+      for (int cnt = 2; cnt <= 3; cnt++) {
+        VkInstanceCreateInfo i2 = ici; i2.enabledExtensionCount = cnt; i2.ppEnabledExtensionNames = ex; VkInstance in2; char nm[96]; snprintf(nm, sizeof nm, "WSI: vkCreateInstance with %d surface exts", cnt); STEP(nm);
+        if (((PFN_vkCreateInstance)gipa(NULL, "vkCreateInstance"))(&i2, NULL, &in2)) { printf("  create failed\n"); continue; }
+        PFN_vkEnumeratePhysicalDevices e2 = (PFN_vkEnumeratePhysicalDevices)gipa(in2, "vkEnumeratePhysicalDevices"); uint32_t k = 1; VkPhysicalDevice p2; e2(in2, &k, &p2);
+        PFN_vkCreateWin32SurfaceKHR cs = (PFN_vkCreateWin32SurfaceKHR)gipa(in2, "vkCreateWin32SurfaceKHR");
+        PFN_vkGetPhysicalDeviceSurfaceSupportKHR sup = (PFN_vkGetPhysicalDeviceSurfaceSupportKHR)gipa(in2, "vkGetPhysicalDeviceSurfaceSupportKHR");
+        PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR cap = (PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR)gipa(in2, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
+        PFN_vkGetPhysicalDeviceSurfaceFormatsKHR fm = (PFN_vkGetPhysicalDeviceSurfaceFormatsKHR)gipa(in2, "vkGetPhysicalDeviceSurfaceFormatsKHR");
+        PFN_vkGetPhysicalDeviceSurfacePresentModesKHR pm = (PFN_vkGetPhysicalDeviceSurfacePresentModesKHR)gipa(in2, "vkGetPhysicalDeviceSurfacePresentModesKHR");
+        PFN_vkGetPhysicalDeviceWin32PresentationSupportKHR wps = (PFN_vkGetPhysicalDeviceWin32PresentationSupportKHR)gipa(in2, "vkGetPhysicalDeviceWin32PresentationSupportKHR");
+        STEP("WSI: Win32PresentationSupport"); if (wps) printf("  = %u\n", wps(p2, 0));
+        HWND w = CreateWindowA("STATIC", "probe", WS_OVERLAPPEDWINDOW, 0, 0, 64, 64, NULL, NULL, GetModuleHandle(NULL), NULL);
+        VkWin32SurfaceCreateInfoKHR sc = { VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR, NULL, 0, GetModuleHandle(NULL), w }; VkSurfaceKHR sf = 0;
+        STEP("WSI: vkCreateWin32SurfaceKHR"); printf("  r=%d\n", cs ? (int)cs(in2, &sc, NULL, &sf) : -99);
+        STEP("WSI: SurfaceSupportKHR"); { VkBool32 b = 0; printf("  r=%d b=%u\n", (int)sup(p2, 0, sf, &b), b); }
+        STEP("WSI: SurfaceCapabilitiesKHR"); { VkSurfaceCapabilitiesKHR c; printf("  r=%d\n", (int)cap(p2, sf, &c)); }
+        STEP("WSI: SurfaceFormatsKHR"); { uint32_t c = 0; printf("  r=%d n=%u\n", (int)fm(p2, sf, &c, NULL), c); }
+        STEP("WSI: SurfacePresentModesKHR"); { uint32_t c = 0; printf("  r=%d n=%u\n", (int)pm(p2, sf, &c, NULL), c); }
+        PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR cap2 = (PFN_vkGetPhysicalDeviceSurfaceCapabilities2KHR)gipa(in2, "vkGetPhysicalDeviceSurfaceCapabilities2KHR");
+        if (cap2) { STEP("WSI: SurfaceCapabilities2KHR"); VkPhysicalDeviceSurfaceInfo2KHR si = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SURFACE_INFO_2_KHR, NULL, sf };
+          VkSurfaceCapabilities2KHR c2 = { VK_STRUCTURE_TYPE_SURFACE_CAPABILITIES_2_KHR }; printf("  r=%d\n", (int)cap2(p2, &si, &c2)); }
+      } }
+    /* ---- device creation ---- */
+    STEP("vkCreateDevice with swapchain ext");
+    { PFN_vkCreateDevice cd = (PFN_vkCreateDevice)gipa(inst, "vkCreateDevice"); float pr = 1; VkDeviceQueueCreateInfo q = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, 0, 1, &pr };
+      const char *dx[] = { "VK_KHR_swapchain" }; VkDeviceCreateInfo di = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, NULL, 0, 1, &q, 0, NULL, 1, dx }; VkDevice dev; printf("  r=%d\n", (int)cd(pd, &di, NULL, &dev)); }
     printf("RESULT: PASS (no crash)\n"); return 0;
 }
