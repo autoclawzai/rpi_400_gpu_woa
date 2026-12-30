@@ -50,10 +50,11 @@ if ($SystemLoader) {
 }
 
 if (-not $SkipTest) {
+  $ErrorActionPreference = 'Continue'      # native tools write warnings to stderr; do not treat them as errors
   Push-Location $dir
   '--- vkenum.exe'
-  & "$dir\vkenum.exe" 2>&1
+  cmd /c "`"$dir\vkenum.exe`" 2>&1"
   "exit=$LASTEXITCODE"
-  if (Test-Path "$dir\vulkaninfo.exe") { '--- vulkaninfo --summary'; & "$dir\vulkaninfo.exe" --summary 2>&1 | Select -First 60; "exit=$LASTEXITCODE" }
+  if (Test-Path "$dir\vulkaninfo.exe") { '--- vulkaninfo --summary'; cmd /c "`"$dir\vulkaninfo.exe`" --summary 2>&1"; "exit=$LASTEXITCODE" }
   Pop-Location
 }
