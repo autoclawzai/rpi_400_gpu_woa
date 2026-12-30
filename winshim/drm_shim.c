@@ -144,6 +144,93 @@ static void ms_post(uint64_t ext_ptr, uint32_t out_sync)
     }
 }
 
+
+/* ---------- CPU queue emulation (DRM_IOCTL_V3D_SUBMIT_CPU): timestamp queries, indirect CSD ---------- */
+static uint8_t *bo_ptr(int fd, uint32_t h)
+{
+    uint32_t in = h; uint64_t out[2] = { 0 };
+    if (h == 0 || h >= MAXBO || !g_bo[h].va) return NULL;
+    if (g_bomap[h]) return (uint8_t *)g_bomap[h];
+    if (kio(fd, K_BO_MAP, &in, sizeof in, out, sizeof out)) return NULL;
+    {
+        unsigned char *b = (unsigned char *)out; uint32_t st = *(uint32_t *)b; uint64_t va = *(uint64_t *)(b + 4);
+        if (st || !va) return NULL;
+        g_bomap[h] = (void *)(uintptr_t)va;
+    }
+    return (uint8_t *)g_bomap[h];
+}
+static int sy_is_signaled(uint32_t h) { return h && h < MAXSY && g_sy[h] >= 1; }
+
+static int submit_cpu(int fd, struct drm_v3d_submit_cpu *a)
+{
+    uint32_t *bh = (uint32_t *)(uintptr_t)a->bo_handles;
+    uint64_t p = a->extensions; int rc = 0;
+    ms_pre(a->extensions);
+    while (p && !rc) {
+        struct drm_v3d_extension *e = (struct drm_v3d_extension *)(uintptr_t)p;
+        switch (e->id) {
+        case DRM_V3D_EXT_ID_MULTI_SYNC: break;
+        case DRM_V3D_EXT_ID_CPU_TIMESTAMP_QUERY: {
+            struct drm_v3d_timestamp_query *t = (struct drm_v3d_timestamp_query *)e;
+            uint8_t *bo = a->bo_handle_count >= 1 ? bo_ptr(fd, bh[0]) : NULL;
+            uint32_t *off = (uint32_t *)(uintptr_t)t->offsets, *sy = (uint32_t *)(uintptr_t)t->syncs, i;
+            uint64_t ts = (uint64_t)now_ns();
+            if (!bo) { errno = EINVAL; rc = -1; break; }
+            for (i = 0; i < t->count; i++) { *(uint64_t *)(bo + off[i]) = ts; sy_signal(sy[i], 1); }
+            shim_log("CPU timestamp_query count=%u ts=%llu\n", t->count, (unsigned long long)ts);
+            break; }
+        case DRM_V3D_EXT_ID_CPU_RESET_TIMESTAMP_QUERY: {
+            struct drm_v3d_reset_timestamp_query *t = (struct drm_v3d_reset_timestamp_query *)e;
+            uint8_t *bo = a->bo_handle_count >= 1 ? bo_ptr(fd, bh[0]) : NULL;
+            uint32_t *sy = (uint32_t *)(uintptr_t)t->syncs, i;
+            if (!bo) { errno = EINVAL; rc = -1; break; }
+            memset(bo + t->offset, 0, (size_t)t->count * 8);
+            for (i = 0; i < t->count; i++) if (sy[i] && sy[i] < MAXSY) g_sy[sy[i]] = 0;
+            shim_log("CPU reset_timestamp_query offset=%u count=%u\n", t->offset, t->count);
+            break; }
+        case DRM_V3D_EXT_ID_CPU_COPY_TIMESTAMP_QUERY: {
+            struct drm_v3d_copy_timestamp_query *c = (struct drm_v3d_copy_timestamp_query *)e;
+            uint8_t *dst = a->bo_handle_count >= 2 ? bo_ptr(fd, bh[0]) : NULL, *ts = a->bo_handle_count >= 2 ? bo_ptr(fd, bh[1]) : NULL;
+            uint32_t *off = (uint32_t *)(uintptr_t)c->offsets, *sy = (uint32_t *)(uintptr_t)c->syncs, i;
+            if (!dst || !ts) { errno = EINVAL; rc = -1; break; }
+            dst += c->offset;
+            for (i = 0; i < c->count; i++) {
+                int avail = sy_is_signaled(sy[i]); uint64_t v = *(uint64_t *)(ts + off[i]);
+                uint8_t *d = dst + (size_t)i * c->stride;
+                if (avail || c->do_partial) { if (c->do_64bit) *(uint64_t *)d = v; else *(uint32_t *)d = (uint32_t)v; }
+                if (c->availability_bit) { if (c->do_64bit) *(uint64_t *)(d + 8) = (uint64_t)avail; else *(uint32_t *)(d + 4) = (uint32_t)avail; }
+            }
+            shim_log("CPU copy_timestamp_query count=%u stride=%u 64=%u\n", c->count, c->stride, c->do_64bit);
+            break; }
+        case DRM_V3D_EXT_ID_CPU_INDIRECT_CSD: {
+            struct drm_v3d_indirect_csd *c = (struct drm_v3d_indirect_csd *)e;
+            uint8_t *wgb = a->bo_handle_count >= 1 ? bo_ptr(fd, bh[0]) : NULL, *ind = bo_ptr(fd, c->indirect);
+            uint32_t w[3], in[8], out[5] = { 0 }, i, nb; uint64_t total;
+            if (!wgb) { errno = EINVAL; rc = -1; break; }
+            memcpy(w, wgb + c->offset, sizeof w);
+            if (ind) for (i = 0; i < 3; i++) if (c->wg_uniform_offsets[i] != 0xffffffffu) ((uint32_t *)ind)[c->wg_uniform_offsets[i]] = w[i];
+            shim_log("CPU indirect_csd wg=%u,%u,%u wg_size=%u\n", w[0], w[1], w[2], c->wg_size);
+            if (!w[0] || !w[1] || !w[2]) break;                 /* empty dispatch */
+            for (i = 0; i < 7; i++) in[i] = c->submit.cfg[i];
+            for (i = 0; i < 3; i++) in[i] = (in[i] & 0xffffu) | (w[i] << 16);
+            total = (uint64_t)c->wg_size * w[0] * w[1] * w[2];
+            nb = (uint32_t)((total + 15) / 16);
+            in[4] = nb - 1;
+            in[7] = 2000;
+            if (kio(fd, K_CSD, in, sizeof in, out, sizeof out)) { rc = -1; break; }
+            shim_log("CPU indirect_csd status=%u usec=%u\n", out[0], out[4]);
+            if (out[0]) { errno = EIO; rc = -1; }
+            break; }
+        default:
+            shim_log("SUBMIT_CPU: unsupported extension id=%u\n", e->id);
+            errno = ENOSYS; rc = -1; break;
+        }
+        p = e->next;
+    }
+    if (!rc) ms_post(a->extensions, 0);
+    return rc;
+}
+
 static int sf_new(void);
 /* ---------- ioctl ---------- */
 static int drmIoctl_impl(int fd, unsigned long req, void *arg);
@@ -232,7 +319,7 @@ static int drmIoctl_impl(int fd, unsigned long req, void *arg)
         ms_post(a->extensions, a->out_sync);
         return 0;
     }
-    if (req == DRM_IOCTL_V3D_SUBMIT_CPU) { errno = ENOSYS; return -1; }   /* CPU jobs: emulated in user mode later */
+    if (req == DRM_IOCTL_V3D_SUBMIT_CPU) return submit_cpu(fd, (struct drm_v3d_submit_cpu *)arg);
 
     /* SYNC_IOC_MERGE (sync_merge() from util/libsync.h): ioctl group '>' number 3 */
     if (((req >> 8) & 0xff) == '>' && (req & 0xff) == 3) {
