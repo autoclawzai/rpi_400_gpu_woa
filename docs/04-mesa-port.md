@@ -44,3 +44,6 @@ vktri.exe: vkCreateGraphicsPipelines + vkCmdDraw run on the VideoCore VI through
 
 ## M6 (2026-12-30): textured, depth-tested draws
 vkdraw.exe PASS. Remaining for 4C: MSAA (4x), SUBMIT_CPU (queries, indirect dispatch) in user mode, TFU large-image layout (mipmap generation / image-to-image copies of big images), multi-submit/stress.
+
+## M7 (2026-12-30): TFU path through Mesa
+Image copies/blits go through TFU (raster->UIF, UIF->UIF) and are bit-exact up to 512x128. TFU layout item closed. Remaining for 4C: MSAA (4x), SUBMIT_CPU emulation (timestamp/occlusion queries, indirect dispatch), multi-submit stress.
