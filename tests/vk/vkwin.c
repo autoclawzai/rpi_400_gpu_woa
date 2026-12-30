@@ -66,7 +66,7 @@ int main(int argc, char **argv)
                               80, 60, r.right - r.left, r.bottom - r.top, NULL, NULL, wc.hInstance, NULL);
     if (!hwnd) { LOG("CreateWindow failed %lu\n", GetLastError()); return 3; }
     SetForegroundWindow(hwnd);
-    LOG("window created (session %lu)\n", (unsigned long)0);
+    { DWORD sid = 0; ProcessIdToSessionId(GetCurrentProcessId(), &sid); LOG("window created (session %lu)\n", (unsigned long)sid); }
 
     HMODULE h = LoadLibraryA(dllpath);
     if (!h) { LOG("LoadLibrary(%s) failed: %lu\n", dllpath, GetLastError()); SetWindowTextA(hwnd, "ICD load failed"); Sleep(5000); return 1; }
