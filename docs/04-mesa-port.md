@@ -34,3 +34,7 @@ Last two bugs: (a) v3dv's `merge_syncobjs()` uses sync_file export/import and `S
 2. Sync objects: either build `vk_drm_syncobj.c` on Windows on top of the shim, or patch v3dv to a CPU sync type.
 3. Driver side: CL submit (graphics) is still missing in v3d.sys (Phase 4C); v3dv uses CLs even for clears/copies, so compute-only Vulkan is not enough for a working v3dv.
 4. ICD registry entry + `vulkaninfo` test on the Pi.
+
+
+## M4 (2026-12-30): graphics CL path
+SUBMIT_CL (IOCTL 0x817) runs bin on CT0 (FLDONE) and render on CT1 (FRDONE), overflow BOs on OUTOMEM, reset on hang. tests/vk/vkgfx.c: fill, copy, image clear, render-pass clear all PASS on the Pi 400. Remaining for 4C: SUBMIT_CPU in user mode, TFU large-image layout, pipeline draw (triangle) test, depth/MSAA/texture tests.
