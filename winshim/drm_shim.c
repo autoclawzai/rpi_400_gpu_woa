@@ -219,14 +219,14 @@ static int drmIoctl_impl(int fd, unsigned long req, void *arg)
         return 0;
     }
     if (req == DRM_IOCTL_V3D_SUBMIT_CL) {
-        struct drm_v3d_submit_cl *a = arg; uint32_t in[8], out[7] = { 0 };
+        struct drm_v3d_submit_cl *a = arg; uint32_t in[8], out[12] = { 0 };
         ms_pre(a->extensions);
         in[0] = a->bcl_start; in[1] = a->bcl_end; in[2] = a->rcl_start; in[3] = a->rcl_end;
         in[4] = a->qma; in[5] = a->qms; in[6] = a->qts; in[7] = 3000;
         if (kio(fd, K_CL, in, sizeof in, out, sizeof out)) return -1;
         shim_log("SUBMIT_CL status=0x%x bcl=%x-%x rcl=%x-%x core=0x%x hub=0x%x ct0cs=0x%x ct1cs=0x%x ooms=%u usec=%u\n",
                  out[0], a->bcl_start, a->bcl_end, a->rcl_start, a->rcl_end, out[2], out[1], out[5], out[6], out[4], out[3]);
-        if (out[0]) { errno = EIO; return -1; }
+        if (out[0]) { shim_log("  CL fault: vio_id=0x%x vio_addr=0x%x mmu_ctl=0x%x ct0ca=0x%x ct1ca=0x%x\n", out[7], out[8], out[9], out[10], out[11]); errno = EIO; return -1; }
         ms_post(a->extensions, a->out_sync);
         return 0;
     }
