@@ -47,3 +47,6 @@ vkdraw.exe PASS. Remaining for 4C: MSAA (4x), SUBMIT_CPU (queries, indirect disp
 
 ## M7 (2026-12-30): TFU path through Mesa
 Image copies/blits go through TFU (raster->UIF, UIF->UIF) and are bit-exact up to 512x128. TFU layout item closed. Remaining for 4C: MSAA (4x), SUBMIT_CPU emulation (timestamp/occlusion queries, indirect dispatch), multi-submit stress.
+
+## M8 (2026-12-30): CPU queue
+SUBMIT_CPU is no longer ENOSYS. Implemented ext ids: MULTI_SYNC, CPU_TIMESTAMP_QUERY, CPU_RESET_TIMESTAMP_QUERY, CPU_COPY_TIMESTAMP_QUERY, CPU_INDIRECT_CSD; the performance-query ids return ENOSYS. Only MSAA (4x) is left for 4C, then 4E (loader, vulkaninfo, installer).
