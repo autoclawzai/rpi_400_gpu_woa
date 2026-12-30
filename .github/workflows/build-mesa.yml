@@ -117,6 +117,8 @@ jobs:
           if (-not (Test-Path rel\vkblit.exe)) { Write-Host 'vkblit.exe build FAILED' }
           & clang-cl /nologo /MT /O1 /Imesa\include /Itests\vk tests\vk\vkcpu.c /Fe:rel\vkcpu.exe /link /nologo 2>&1 | Out-String | Write-Host
           if (-not (Test-Path rel\vkcpu.exe)) { Write-Host 'vkcpu.exe build FAILED' }
+          & clang-cl /nologo /MT /O1 /Imesa\include /Itests\vk tests\vk\vkmsaa.c /Fe:rel\vkmsaa.exe /link /nologo 2>&1 | Out-String | Write-Host
+          if (-not (Test-Path rel\vkmsaa.exe)) { Write-Host 'vkmsaa.exe build FAILED' }
           Copy-Item tests\vk\fill.comp rel\ -ErrorAction SilentlyContinue
           & llvm-readobj --coff-imports $dll.FullName | Select-String 'Name: .*\.dll' | % { Write-Host "IMP| $_" }
           Compress-Archive rel\* mesa-pkg.zip -Force
