@@ -41,3 +41,6 @@ SUBMIT_CL (IOCTL 0x817) runs bin on CT0 (FLDONE) and render on CT1 (FRDONE), ove
 
 ## M5 (2026-12-30): first triangle
 vktri.exe: vkCreateGraphicsPipelines + vkCmdDraw run on the VideoCore VI through v3d.sys SUBMIT_CL; readback matches the expected top-left half triangle exactly. Next for 4C: depth buffer, MSAA, texture sampling/descriptor sets, vertex buffers, SUBMIT_CPU (queries/indirect), TFU large-image layout.
+
+## M6 (2026-12-30): textured, depth-tested draws
+vkdraw.exe PASS. Remaining for 4C: MSAA (4x), SUBMIT_CPU (queries, indirect dispatch) in user mode, TFU large-image layout (mipmap generation / image-to-image copies of big images), multi-submit/stress.
