@@ -745,7 +745,7 @@ static ULONG ClWait(PV3D_CTX c, ULONG mask, ULONG ms, ULONG *ovf, ULONG *nOvf, U
         }
         if ((sts & mask) == mask) return 0;
         if (sts & INT_GMPV) return 3;
-        if (RD(c->hub, HUB_INT_STS) & (HUB_INT_MMU_PTI | HUB_INT_MMU_WRV | HUB_INT_MMU_CAP)) return 3;
+        /* MMU fault bits are only recorded here (reported in hubSts); a fatal one will show up as a timeout */
         KeStallExecutionProcessor(10);
     }
     return 1;
@@ -789,6 +789,8 @@ static NTSTATUS ClRun(PV3D_CTX c, CL_IN *in, CL_OUT *o)
     o->usec = (ULONG)((t1.QuadPart - t0.QuadPart) * 1000000 / f.QuadPart);
     o->coreSts = RD(c->core, CTL_INT_STS); o->hubSts = RD(c->hub, HUB_INT_STS);
     o->ct0cs = RD(c->core, CLE_CT0CS); o->ct1cs = RD(c->core, CLE_CT1CS);
+    o->vioId = RD(c->hub, MMU_VIO_ID); o->vioAddr = RD(c->hub, MMU_VIO_ADDR); o->mmuCtl = RD(c->hub, MMU_CTL);
+    WR(c->hub, HUB_INT_CLR, HUB_IRQS);
     WR(c->core, CTL_INT_CLR, 0xffffffff);
     WR(c->core, CTL_L2TCACTL, L2TCACTL_TMUWCF); L2tWait(c);
     WR(c->core, CTL_L2TCACTL, L2TCACTL_L2TFLS | L2TCACTL_FLM_CLEAN); L2tWait(c);

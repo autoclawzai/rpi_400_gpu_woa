@@ -226,6 +226,7 @@ static int drmIoctl_impl(int fd, unsigned long req, void *arg)
         if (kio(fd, K_CL, in, sizeof in, out, sizeof out)) return -1;
         shim_log("SUBMIT_CL status=0x%x bcl=%x-%x rcl=%x-%x core=0x%x hub=0x%x ct0cs=0x%x ct1cs=0x%x ooms=%u usec=%u\n",
                  out[0], a->bcl_start, a->bcl_end, a->rcl_start, a->rcl_end, out[2], out[1], out[5], out[6], out[4], out[3]);
+        if (out[1] & 0x38) shim_log("  CL mmu flags: hub=0x%x vio_id=0x%x vio_addr=0x%x mmu_ctl=0x%x\n", out[1], out[7], out[8], out[9]);
         if (out[0]) { shim_log("  CL fault: vio_id=0x%x vio_addr=0x%x mmu_ctl=0x%x ct0ca=0x%x ct1ca=0x%x\n", out[7], out[8], out[9], out[10], out[11]); errno = EIO; return -1; }
         ms_post(a->extensions, a->out_sync);
         return 0;
