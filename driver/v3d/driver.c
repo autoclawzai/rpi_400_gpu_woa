@@ -32,6 +32,7 @@
 #define IOCTL_V3D_CSD       CTL_CODE(V3D_DEV, 0x814, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_V3D_READREG   CTL_CODE(V3D_DEV, 0x815, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_V3D_TFU_RAW   CTL_CODE(V3D_DEV, 0x816, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_V3D_CL       CTL_CODE(V3D_DEV, 0x817, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_V3D_FAULT    CTL_CODE(V3D_DEV, 0x805, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 /* ---------- RPIQ mailbox ---------- */
@@ -96,6 +97,18 @@ typedef struct _MBX3 { ULONG TotalBuffer, RequestResponse, TagID, ResponseLength
 #define CLE_CT0CA  0x110
 #define CLE_CT0QBA 0x160
 #define CLE_CT0QEA 0x168
+#define CLE_CT1CS  0x104
+#define CLE_CT1CA  0x114
+#define CLE_CT1QBA 0x164
+#define CLE_CT1QEA 0x16c
+#define CLE_CT0QMA 0x170
+#define CLE_CT0QMS 0x174
+#define CLE_CT0QTS 0x180
+#define CLE_QTS_ENABLE (1UL << 1)
+#define PTB_BPOA 0x308
+#define PTB_BPOS 0x30c
+#define OVERFLOW_BYTES (256UL * 1024)
+#define MAXOVF 16
 #define CL_NOP 0x01
 
 #define MMUC_CONTROL 0x1000
@@ -153,7 +166,7 @@ typedef struct _MBX3 { ULONG TotalBuffer, RequestResponse, TagID, ResponseLength
 #define WR(b, o, v) WRITE_REGISTER_ULONG((PULONG)((b) + (o)), (v))
 
 #define LOGCCH 4096
-#define MAXBO 64
+#define MAXBO 256
 #define VA_FIRST_PAGE 0x100     /* 1 MB; below it: fixed selftest region */
 typedef struct _V3D_BO { BOOLEAN used; PMDL mdl; ULONG va, pages; PVOID uva; PEPROCESS owner; } V3D_BO;
 #pragma pack(push, 4)
@@ -167,6 +180,8 @@ typedef struct _CSD_OUT { ULONG status, csdStatus0, csdStatus1, coreSts, usec; }
 typedef struct _REG_IN { ULONG space, offset; } REG_IN;      /* space 0 = hub, 1 = core0 */
 typedef struct _REG_OUT { ULONG status, value; } REG_OUT;
 typedef struct _TFU_RAW_IN { ULONG icfg, iia, iis, ica, iua, ioa, ios, coef[4], timeoutMs; } TFU_RAW_IN;
+typedef struct _CL_IN { ULONG bclStart, bclEnd, rclStart, rclEnd, qma, qms, qts, timeoutMs; } CL_IN;
+typedef struct _CL_OUT { ULONG status, hubSts, coreSts, usec, ooms, ct0cs, ct1cs; } CL_OUT;
 typedef struct _TFU_OUT { ULONG status, cvtct0, cvtct1, hubSts, usec; } TFU_OUT;
 #pragma pack(pop)
 #define MAXIRQ 4
@@ -703,6 +718,96 @@ static NTSTATUS CsdRun(PV3D_CTX c, CSD_IN *in, CSD_OUT *o)
 }
 
 
+/* ---------- graphics: binner (CT0) + renderer (CT1) job, polled (Phase 4C) ---------- */
+static BOOLEAN ClOvfAdd(PV3D_CTX c, ULONG *ovf, ULONG *n)
+{
+    BO_CREATE_OUT bo;
+    if (*n >= MAXOVF) return FALSE;
+    RtlZeroMemory(&bo, sizeof bo);
+    if (!NT_SUCCESS(BoCreate(c, OVERFLOW_BYTES, &bo))) return FALSE;
+    ovf[(*n)++] = bo.handle;
+    WR(c->core, PTB_BPOA, bo.gpuVa);
+    WR(c->core, PTB_BPOS, bo.size);
+    return TRUE;
+}
+
+/* waits until INT_STS has 'mask'; serves binner out-of-memory by handing it overflow BOs. 0 ok, 1 timeout, 2 oom failure */
+static ULONG ClWait(PV3D_CTX c, ULONG mask, ULONG ms, ULONG *ovf, ULONG *nOvf, ULONG *ooms)
+{
+    ULONG i, sts;
+    for (i = 0; i < ms * 100; i++) {
+        sts = RD(c->core, CTL_INT_STS);
+        if (sts & INT_OUTOMEM) {
+            (*ooms)++;
+            if (!ClOvfAdd(c, ovf, nOvf)) return 2;
+            WR(c->core, CTL_INT_CLR, INT_OUTOMEM);
+            continue;
+        }
+        if ((sts & mask) == mask) return 0;
+        if (sts & INT_GMPV) return 3;
+        if (RD(c->hub, HUB_INT_STS) & (HUB_INT_MMU_PTI | HUB_INT_MMU_WRV | HUB_INT_MMU_CAP)) return 3;
+        KeStallExecutionProcessor(10);
+    }
+    return 1;
+}
+
+static NTSTATUS ClRun(PV3D_CTX c, CL_IN *in, CL_OUT *o)
+{
+    ULONG ms, ovf[MAXOVF], nOvf = 0, i, r = 0; LARGE_INTEGER t0, t1, f;
+    ULONG limit, rc = 0; BOOLEAN haveBin, haveRen; NTSTATUS st = STATUS_SUCCESS;
+    if (!c->up) return STATUS_DEVICE_NOT_READY;
+    haveBin = in->bclEnd != in->bclStart; haveRen = in->rclEnd != in->rclStart;
+    if (!haveBin && !haveRen) return STATUS_SUCCESS;
+    limit = (c->ptBytes / sizeof(ULONG)) * PAGE_SIZE;
+    if ((haveBin && (in->bclStart < VA_FIRST_PAGE * PAGE_SIZE || in->bclEnd <= in->bclStart || in->bclEnd > limit)) ||
+        (haveRen && (in->rclStart < VA_FIRST_PAGE * PAGE_SIZE || in->rclEnd <= in->rclStart || in->rclEnd > limit))) return STATUS_INVALID_PARAMETER;
+    ms = in->timeoutMs ? in->timeoutMs : 1000; if (ms > 10000) ms = 10000;
+
+    WR(c->core, CTL_L2TCACTL, L2TCACTL_L2TFLS); L2tWait(c);
+    WR(c->core, CTL_SLCACTL, 0x0f0f0f0fUL);
+    WR(c->core, CTL_INT_CLR, INT_FLDONE | INT_FRDONE | INT_OUTOMEM | INT_GMPV);
+    WR(c->hub, HUB_INT_CLR, HUB_IRQS);
+    KeMemoryBarrier();
+    t0 = KeQueryPerformanceCounter(&f);
+    o->ooms = 0;
+
+    if (haveBin) {
+        if (in->qma) { WR(c->core, CLE_CT0QMA, in->qma); WR(c->core, CLE_CT0QMS, in->qms); }
+        if (in->qts) WR(c->core, CLE_CT0QTS, CLE_QTS_ENABLE | in->qts);
+        WR(c->core, CLE_CT0QBA, in->bclStart);
+        WR(c->core, CLE_CT0QEA, in->bclEnd);
+        r = ClWait(c, INT_FLDONE, ms, ovf, &nOvf, &o->ooms);
+        if (r) { rc = 1; goto fail; }
+    }
+    if (haveRen) {
+        WR(c->core, CLE_CT1QBA, in->rclStart);
+        WR(c->core, CLE_CT1QEA, in->rclEnd);
+        r = ClWait(c, INT_FRDONE, ms, ovf, &nOvf, &o->ooms);
+        if (r) { rc = 2; goto fail; }
+    }
+    t1 = KeQueryPerformanceCounter(NULL);
+    o->usec = (ULONG)((t1.QuadPart - t0.QuadPart) * 1000000 / f.QuadPart);
+    o->coreSts = RD(c->core, CTL_INT_STS); o->hubSts = RD(c->hub, HUB_INT_STS);
+    o->ct0cs = RD(c->core, CLE_CT0CS); o->ct1cs = RD(c->core, CLE_CT1CS);
+    WR(c->core, CTL_INT_CLR, 0xffffffff);
+    WR(c->core, CTL_L2TCACTL, L2TCACTL_TMUWCF); L2tWait(c);
+    WR(c->core, CTL_L2TCACTL, L2TCACTL_L2TFLS | L2TCACTL_FLM_CLEAN); L2tWait(c);
+    KeMemoryBarrier();
+    goto cleanup;
+fail:
+    t1 = KeQueryPerformanceCounter(NULL);
+    o->usec = (ULONG)((t1.QuadPart - t0.QuadPart) * 1000000 / f.QuadPart);
+    o->coreSts = RD(c->core, CTL_INT_STS); o->hubSts = RD(c->hub, HUB_INT_STS);
+    o->ct0cs = RD(c->core, CLE_CT0CS); o->ct1cs = RD(c->core, CLE_CT1CS);
+    Log(c, L"CL fail stage=%lu reason=%lu core=%08lx hub=%08lx ct0cs=%08lx ct1cs=%08lx ooms=%lu; ", rc, r, o->coreSts, o->hubSts, o->ct0cs, o->ct1cs, o->ooms);
+    st = (r == 1) ? STATUS_IO_TIMEOUT : (r == 2) ? STATUS_INSUFFICIENT_RESOURCES : STATUS_ACCESS_VIOLATION;
+    DoReset(c);                                        /* hung or faulted: bring the GPU back to a clean state */
+cleanup:
+    for (i = 0; i < nOvf; i++) BoFreeOne(c, ovf[i] - 1, TRUE);
+    return st;
+}
+
+
 /* read-only register window for GET_PARAM style queries (identity / config registers only) */
 static NTSTATUS ReadReg(PV3D_CTX c, REG_IN *in, REG_OUT *o)
 {
@@ -766,6 +871,11 @@ static BOOLEAN HandleBin(PV3D_CTX c, WDFREQUEST Request, ULONG Code)
         CSD_OUT *o; CSD_IN *i;
         if (!NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof *i, &in, &il)) || !NT_SUCCESS(WdfRequestRetrieveOutputBuffer(Request, sizeof *o, &out, &ol))) break;
         i = in; o = out; { CSD_IN cp = *i; RtlZeroMemory(o, sizeof *o); o->status = CsdRun(c, &cp, o); }
+        WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, sizeof *o); return TRUE; }
+    case IOCTL_V3D_CL: {
+        CL_OUT *o; CL_IN *i;
+        if (!NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof *i, &in, &il)) || !NT_SUCCESS(WdfRequestRetrieveOutputBuffer(Request, sizeof *o, &out, &ol))) break;
+        i = in; o = out; { CL_IN cp = *i; RtlZeroMemory(o, sizeof *o); o->status = ClRun(c, &cp, o); }
         WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, sizeof *o); return TRUE; }
     case IOCTL_V3D_READREG: {
         REG_OUT *o; REG_IN *i;

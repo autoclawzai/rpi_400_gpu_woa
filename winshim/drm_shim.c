@@ -28,10 +28,11 @@ static void shim_log(const char *fmt, ...);
 #define K_TFU_RAW   KCODE(0x816)
 #define K_CSD       KCODE(0x814)
 #define K_READREG   KCODE(0x815)
+#define K_CL        KCODE(0x817)
 #define K_INIT      KCODE(0x800)
 #define K_STATUS    KCODE(0x804)
 
-#define MAXBO 65
+#define MAXBO 257
 static struct { uint32_t va, size; } g_bo[MAXBO];
 static void *g_bomap[MAXBO];
 #define MAXSY 1024
@@ -217,7 +218,19 @@ static int drmIoctl_impl(int fd, unsigned long req, void *arg)
         ms_post(a->extensions, a->out_sync);
         return 0;
     }
-    if (req == DRM_IOCTL_V3D_SUBMIT_CL || req == DRM_IOCTL_V3D_SUBMIT_CPU) { errno = ENOSYS; return -1; }   /* not in v3d.sys yet */
+    if (req == DRM_IOCTL_V3D_SUBMIT_CL) {
+        struct drm_v3d_submit_cl *a = arg; uint32_t in[8], out[7] = { 0 };
+        ms_pre(a->extensions);
+        in[0] = a->bcl_start; in[1] = a->bcl_end; in[2] = a->rcl_start; in[3] = a->rcl_end;
+        in[4] = a->qma; in[5] = a->qms; in[6] = a->qts; in[7] = 3000;
+        if (kio(fd, K_CL, in, sizeof in, out, sizeof out)) return -1;
+        shim_log("SUBMIT_CL status=0x%x bcl=%x-%x rcl=%x-%x core=0x%x hub=0x%x ct0cs=0x%x ct1cs=0x%x ooms=%u usec=%u\n",
+                 out[0], a->bcl_start, a->bcl_end, a->rcl_start, a->rcl_end, out[2], out[1], out[5], out[6], out[4], out[3]);
+        if (out[0]) { errno = EIO; return -1; }
+        ms_post(a->extensions, a->out_sync);
+        return 0;
+    }
+    if (req == DRM_IOCTL_V3D_SUBMIT_CPU) { errno = ENOSYS; return -1; }   /* CPU jobs: emulated in user mode later */
 
     /* SYNC_IOC_MERGE (sync_merge() from util/libsync.h): ioctl group '>' number 3 */
     if (((req >> 8) & 0xff) == '>' && (req & 0xff) == 3) {
