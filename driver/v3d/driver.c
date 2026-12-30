@@ -754,13 +754,13 @@ static ULONG ClWait(PV3D_CTX c, ULONG mask, ULONG ms, ULONG *ovf, ULONG *nOvf, U
 static NTSTATUS ClRun(PV3D_CTX c, CL_IN *in, CL_OUT *o)
 {
     ULONG ms, ovf[MAXOVF], nOvf = 0, i, r = 0; LARGE_INTEGER t0, t1, f;
-    ULONG limit, rc = 0; BOOLEAN haveBin, haveRen; NTSTATUS st = STATUS_SUCCESS;
+    ULONG64 limit; ULONG rc = 0; BOOLEAN haveBin, haveRen; NTSTATUS st = STATUS_SUCCESS;
     if (!c->up) return STATUS_DEVICE_NOT_READY;
     haveBin = in->bclEnd != in->bclStart; haveRen = in->rclEnd != in->rclStart;
     if (!haveBin && !haveRen) return STATUS_SUCCESS;
-    limit = (c->ptBytes / sizeof(ULONG)) * PAGE_SIZE;
-    if ((haveBin && (in->bclStart < VA_FIRST_PAGE * PAGE_SIZE || in->bclEnd <= in->bclStart || in->bclEnd > limit)) ||
-        (haveRen && (in->rclStart < VA_FIRST_PAGE * PAGE_SIZE || in->rclEnd <= in->rclStart || in->rclEnd > limit))) return STATUS_INVALID_PARAMETER;
+    limit = (ULONG64)(c->ptBytes / sizeof(ULONG)) * PAGE_SIZE;
+    if ((haveBin && (in->bclStart < (ULONG)(VA_FIRST_PAGE * PAGE_SIZE) || in->bclEnd <= in->bclStart || (ULONG64)in->bclEnd > limit)) ||
+        (haveRen && (in->rclStart < (ULONG)(VA_FIRST_PAGE * PAGE_SIZE) || in->rclEnd <= in->rclStart || (ULONG64)in->rclEnd > limit))) return STATUS_INVALID_PARAMETER;
     ms = in->timeoutMs ? in->timeoutMs : 1000; if (ms > 10000) ms = 10000;
 
     WR(c->core, CTL_L2TCACTL, L2TCACTL_L2TFLS); L2tWait(c);
