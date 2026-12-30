@@ -50,3 +50,6 @@ Image copies/blits go through TFU (raster->UIF, UIF->UIF) and are bit-exact up t
 
 ## M8 (2026-12-30): CPU queue
 SUBMIT_CPU is no longer ENOSYS. Implemented ext ids: MULTI_SYNC, CPU_TIMESTAMP_QUERY, CPU_RESET_TIMESTAMP_QUERY, CPU_COPY_TIMESTAMP_QUERY, CPU_INDIRECT_CSD; the performance-query ids return ENOSYS. Only MSAA (4x) is left for 4C, then 4E (loader, vulkaninfo, installer).
+
+## M9 (2026-12-30): MSAA, Phase 4C done
+Graphics path complete: clears, copies, blits, textured+depth draws, 4x MSAA resolve, CPU queue. Next: Phase 4E remainder (Vulkan loader, ICD registry, vulkaninfo, installer), then 4D hardening (IRQs, watchdog, hub bit 0x20 meaning, per-process cleanup).
