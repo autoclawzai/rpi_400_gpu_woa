@@ -92,3 +92,13 @@ def _qsub(s):
         raise SystemExit("anchor not found: queue->driver_submit")
     return "void v3d_shim_vkmsg_i(const char *m, int v);\n" + n
 patch('src/vulkan/runtime/vk_queue.c', _qsub)
+
+# Windows: v3dv_DestroyDevice destroys utrace.process_mutex (DeleteCriticalSection) BEFORE DeviceWaitIdle, whose submit path
+# still locks it -> EnterCriticalSection on a deleted CS faults (works by luck on Linux). Move utrace fini after the queues are finished.
+def _destroy_dev(s):
+    s = must_sub(s, "   v3dv_utrace_context_fini(device);\n   device->vk.dispatch_table.DeviceWaitIdle(_device);",
+                    "   device->vk.dispatch_table.DeviceWaitIdle(_device);")
+    s = must_sub(s, "   vk_free2(&device->vk.alloc, pAllocator, device->queues);\n",
+                    "   vk_free2(&device->vk.alloc, pAllocator, device->queues);\n   v3dv_utrace_context_fini(device);\n")
+    return s
+patch('src/broadcom/vulkan/v3dv_device.c', _destroy_dev)
