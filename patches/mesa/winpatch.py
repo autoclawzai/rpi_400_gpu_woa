@@ -112,3 +112,8 @@ patch('src/util/u_queue.c', lambda s: must_sub(
 patch('src/broadcom/vulkan/v3dv_device.c', lambda s: must_sub(
     s, "#ifndef VK_USE_PLATFORM_WIN32_KHR\n   .EXT_headless_surface                = true,\n#endif",
        "#ifdef VK_USE_PLATFORM_WIN32_KHR\n   .KHR_win32_surface                   = true,\n#endif\n#ifndef VK_USE_PLATFORM_WIN32_KHR\n   .EXT_headless_surface                = true,\n#endif"))
+
+# Phase 5: WSI images are normally dumb buffers on the DRM display device (does not exist on Windows). Use a plain BO instead, like the simulator does.
+patch('src/broadcom/vulkan/v3dv_device.c', lambda s: must_sub(
+    s, "#if USE_V3D_SIMULATOR\n      return device_alloc(device, mem, size);\n#else\n   VkResult result;\n   struct v3dv_physical_device *pdevice = device->pdevice;\n   assert(pdevice->display_fd != -1);",
+       "#if USE_V3D_SIMULATOR || defined(_WIN32)\n      return device_alloc(device, mem, size);\n#else\n   VkResult result;\n   struct v3dv_physical_device *pdevice = device->pdevice;\n   assert(pdevice->display_fd != -1);"))
