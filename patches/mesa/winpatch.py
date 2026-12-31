@@ -102,3 +102,8 @@ def _destroy_dev(s):
                     "   vk_free2(&device->vk.alloc, pAllocator, device->queues);\n   v3dv_utrace_context_fini(device);\n")
     return s
 patch('src/broadcom/vulkan/v3dv_device.c', _destroy_dev)
+
+# Windows: u_queue's atexit handler runs inside the DLL's process-detach (CRT onexit table) and walks a queue_list that still holds
+# freed util_queue structs -> access violation at exit (vulkaninfo exit code 0xC0000005). Windows kills worker threads at process exit anyway.
+patch('src/util/u_queue.c', lambda s: must_sub(
+    s, "atexit_handler(void)\n{\n   struct util_queue *iter;\n", "atexit_handler(void)\n{\n   struct util_queue *iter;\n\n#ifdef _WIN32\n   return; /* windows port: nothing to wait for at process exit */\n#endif\n"))
