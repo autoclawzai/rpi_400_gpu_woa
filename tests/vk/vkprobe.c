@@ -134,6 +134,12 @@ int main(int argc, char **argv)
     /* ---- device creation ---- */
     STEP("vkCreateDevice with swapchain ext");
     { PFN_vkCreateDevice cd = (PFN_vkCreateDevice)gipa(inst, "vkCreateDevice"); float pr = 1; VkDeviceQueueCreateInfo q = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, 0, 1, &pr };
-      const char *dx[] = { "VK_KHR_swapchain" }; VkDeviceCreateInfo di = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, NULL, 0, 1, &q, 0, NULL, 1, dx }; VkDevice dev; printf("  r=%d\n", (int)cd(pd, &di, NULL, &dev)); }
+      const char *dx[] = { "VK_KHR_swapchain" }; VkDeviceCreateInfo di = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, NULL, 0, 1, &q, 0, NULL, 1, dx }; VkDevice dev; printf("  r=%d\n", (int)cd(pd, &di, NULL, &dev));
+      PFN_vkGetDeviceProcAddr gdp = (PFN_vkGetDeviceProcAddr)gipa(inst, "vkGetDeviceProcAddr");
+      PFN_vkGetDeviceQueue gq = (PFN_vkGetDeviceQueue)gdp(dev, "vkGetDeviceQueue"); VkQueue qu; gq(dev, 0, 0, &qu);
+      PFN_vkDeviceWaitIdle wi = (PFN_vkDeviceWaitIdle)gdp(dev, "vkDeviceWaitIdle"); PFN_vkQueueWaitIdle qwi = (PFN_vkQueueWaitIdle)gdp(dev, "vkQueueWaitIdle");
+      STEP("vkQueueWaitIdle"); printf("  r=%d\n", (int)qwi(qu)); STEP("vkDeviceWaitIdle"); printf("  r=%d\n", (int)wi(dev));
+      STEP("vkDestroyDevice"); ((PFN_vkDestroyDevice)gdp(dev, "vkDestroyDevice"))(dev, NULL); STEP("vkDestroyDevice done"); }
+    STEP("vkDestroyInstance (all-ext + plain)"); ((PFN_vkDestroyInstance)gipa(inst, "vkDestroyInstance"))(inst, NULL); STEP("vkDestroyInstance done");
     printf("RESULT: PASS (no crash)\n"); return 0;
 }
