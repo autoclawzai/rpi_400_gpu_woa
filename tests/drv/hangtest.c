@@ -24,14 +24,17 @@ static ULONG cl(ULONG bs, ULONG be, ULONG ms, CLOUT *o)
 }
 int main(void)
 {
-    DWORD n; int fails = 0; CLOUT o; unsigned char *p; ULONG va, i;
+    DWORD n; int fails = 0; setvbuf(stdout, NULL, _IONBF, 0); CLOUT o; unsigned char *p; ULONG va, i;
     h = CreateFileA("\\\\.\\V3DGpu", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
     if (h == INVALID_HANDLE_VALUE) { printf("open failed %lu\n", GetLastError()); return 1; }
     { WCHAR t[2048]; DeviceIoControl(h, IOC(0x800), NULL, 0, t, sizeof t, &n, NULL); }
     struct { ULONG size; } in = { 65536 }; struct { ULONG status, handle, gpuVa, size; } bo = { 0 };
     DeviceIoControl(h, IOC(0x810), &in, sizeof in, &bo, sizeof bo, &n, NULL);
     if (bo.status) { printf("BO create failed 0x%lx\n", bo.status); return 2; }
-    struct { ULONG status; ULONGLONG va; } mo; ULONG hh = bo.handle; DeviceIoControl(h, IOC(0x811), &hh, sizeof hh, &mo, sizeof mo, &n, NULL);
+    #pragma pack(push, 4)
+    struct MO { ULONG status; ULONGLONG va; };
+#pragma pack(pop)
+    struct MO mo; ULONG hh = bo.handle; DeviceIoControl(h, IOC(0x811), &hh, sizeof hh, &mo, sizeof mo, &n, NULL);
     p = (unsigned char *)(ULONG_PTR)mo.va; va = bo.gpuVa; if (!p) { printf("map failed\n"); return 3; }
     memset(p, 0, 4096);
     p[0] = 0x04; p[1] = 0x00;                         /* good: FLUSH, HALT */
