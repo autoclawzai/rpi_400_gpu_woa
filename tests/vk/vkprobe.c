@@ -15,7 +15,7 @@ int main(int argc, char **argv)
     HMODULE h = LoadLibraryA(argc > 1 ? argv[1] : "vulkan-1.dll");
     if (!h) { printf("no loader\n"); return 1; }
     gipa = (PFN_vkGetInstanceProcAddr)GetProcAddress(h, "vkGetInstanceProcAddr");
-    VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "vkprobe", 1, "none", 1, VK_API_VERSION_1_3 };
+    VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "vkprobe", 1, "none", 1, VK_MAKE_API_VERSION(0, 1, 4, 372) };
     VkInstanceCreateInfo ici = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO, NULL, 0, &app };
     VkInstance inst; STEP("vkCreateInstance");
     if (((PFN_vkCreateInstance)gipa(NULL, "vkCreateInstance"))(&ici, NULL, &inst)) return 2;
