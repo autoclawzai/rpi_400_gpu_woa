@@ -27,6 +27,17 @@ int main(int argc, char **argv)
     I(vkGetPhysicalDeviceToolProperties); I(vkEnumeratePhysicalDeviceGroups);
     uint32_t n = 1; VkPhysicalDevice pd; STEP("EnumeratePhysicalDevices"); vkEnumeratePhysicalDevices(inst, &n, &pd);
 
+    if (argc > 2) { /* destroy-variant mode: A=create+destroy, B=QueueWaitIdle+destroy, C=DeviceWaitIdle+destroy, D=destroy twice-wait ... */
+        char m = argv[2][0]; PFN_vkCreateDevice cd = (PFN_vkCreateDevice)gipa(inst, "vkCreateDevice"); float pr = 1;
+        VkDeviceQueueCreateInfo q = { VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, 0, 1, &pr };
+        VkDeviceCreateInfo di = { VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, NULL, 0, 1, &q }; VkDevice dev; printf("mode %c: create r=%d\n", m, (int)cd(pd, &di, NULL, &dev)); fflush(stdout);
+        PFN_vkGetDeviceProcAddr gdp = (PFN_vkGetDeviceProcAddr)gipa(inst, "vkGetDeviceProcAddr");
+        PFN_vkGetDeviceQueue gq = (PFN_vkGetDeviceQueue)gdp(dev, "vkGetDeviceQueue"); VkQueue qu; gq(dev, 0, 0, &qu);
+        if (m == 'B') { STEP("QueueWaitIdle"); ((PFN_vkQueueWaitIdle)gdp(dev, "vkQueueWaitIdle"))(qu); }
+        if (m == 'C') { STEP("DeviceWaitIdle"); ((PFN_vkDeviceWaitIdle)gdp(dev, "vkDeviceWaitIdle"))(dev); }
+        STEP("vkDestroyDevice"); ((PFN_vkDestroyDevice)gdp(dev, "vkDestroyDevice"))(dev, NULL); STEP("destroy OK"); printf("RESULT: PASS mode %c\n", m); return 0;
+    }
+
     STEP("EnumeratePhysicalDeviceGroups"); { uint32_t g = 0; vkEnumeratePhysicalDeviceGroups(inst, &g, NULL); printf("  groups %u\n", g); }
     STEP("EnumerateDeviceLayerProperties"); { uint32_t l = 0; vkEnumerateDeviceLayerProperties(pd, &l, NULL); printf("  layers %u\n", l); }
     STEP("EnumerateDeviceExtensionProperties"); { uint32_t e = 0; vkEnumerateDeviceExtensionProperties(pd, NULL, &e, NULL); printf("  ext %u\n", e); }
