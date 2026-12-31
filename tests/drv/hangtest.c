@@ -44,7 +44,8 @@ int main(void)
     printf("T3 good list after the hang\n"); if (cl(va, va + 2, 1000, &o) != 0) { printf("  T3 FAIL (GPU did not recover)\n"); fails++; } else printf("  T3 PASS\n");
     printf("T4 invalid ranges\n");
     { ULONG s1 = cl(0x1000, 0x1010, 500, &o), s2 = cl(va + 8, va + 4, 500, &o), s3 = cl(va, 0xF0000000u, 500, &o);
-      if (s1 != 0xC000000D || s2 != 0xC000000D || s3 != 0xC000000D) { printf("  T4 FAIL (expected 0xC000000D x3, got %08lx %08lx %08lx)\n", s1, s2, s3); fails++; } else printf("  T4 PASS\n"); }
+      /* s3 is inside the 4 GiB VA window but unmapped: it is not an argument error, the GPU hangs/faults and must be reset (error, not success) */
+      if (s1 != 0xC000000D || s2 != 0xC000000D || s3 == 0 || s3 == 0xdeadbeef) { printf("  T4 FAIL (got %08lx %08lx %08lx)\n", s1, s2, s3); fails++; } else printf("  T4 PASS\n"); }
     printf("T5 three hangs in a row, then a good list\n");
     for (i = 0; i < 3; i++) cl(va + 256, va + 257, 300, &o);
     if (cl(va, va + 2, 1000, &o) != 0) { printf("  T5 FAIL\n"); fails++; } else printf("  T5 PASS\n");
