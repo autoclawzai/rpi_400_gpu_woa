@@ -97,11 +97,21 @@ int main(int argc, char **argv)
         struct { VkStructureType s; void *p; char pad[512]; } st; memset(&st, 0, sizeof st); st.s = t[i];
         VkPhysicalDeviceFeatures2 f = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &st }; vkGetPhysicalDeviceFeatures2(pd, &f);
       } }
+
+    STEP("list instance extensions + create instance with ALL (like vulkaninfo)");
+    { PFN_vkEnumerateInstanceExtensionProperties eie = (PFN_vkEnumerateInstanceExtensionProperties)gipa(NULL, "vkEnumerateInstanceExtensionProperties");
+      uint32_t c = 0; eie(NULL, &c, NULL); VkExtensionProperties *xp = calloc(c, sizeof *xp); eie(NULL, &c, xp);
+      const char **names = calloc(c, sizeof *names); for (uint32_t i = 0; i < c; i++) { names[i] = xp[i].extensionName; printf("  inst ext: %s\n", xp[i].extensionName); }
+      VkInstanceCreateInfo i3 = ici; i3.enabledExtensionCount = c; i3.ppEnabledExtensionNames = names; VkInstance in3; STEP("create instance ALL exts");
+      VkResult rr = ((PFN_vkCreateInstance)gipa(NULL, "vkCreateInstance"))(&i3, NULL, &in3); printf("  r=%d\n", (int)rr);
+      if (!rr) { PFN_vkEnumeratePhysicalDevices e3 = (PFN_vkEnumeratePhysicalDevices)gipa(in3, "vkEnumeratePhysicalDevices"); uint32_t k = 1; VkPhysicalDevice p3; STEP("enum devices on ALL-ext instance"); printf("  r=%d\n", (int)e3(in3, &k, &p3));
+        PFN_vkGetPhysicalDeviceProperties2 gp2 = (PFN_vkGetPhysicalDeviceProperties2)gipa(in3, "vkGetPhysicalDeviceProperties2"); STEP("Properties2 on ALL-ext instance");
+        VkPhysicalDeviceProperties2 pp = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2 }; gp2(p3, &pp); printf("  ok %s\n", pp.properties.deviceName); } }
     /* ---- WSI: second instance with surface extensions ---- */
     { const char *ex[] = { "VK_KHR_surface", "VK_KHR_win32_surface", "VK_KHR_get_surface_capabilities2", "VK_EXT_surface_maintenance1", "VK_KHR_get_physical_device_properties2" };
       for (int cnt = 2; cnt <= 3; cnt++) {
         VkInstanceCreateInfo i2 = ici; i2.enabledExtensionCount = cnt; i2.ppEnabledExtensionNames = ex; VkInstance in2; char nm[96]; snprintf(nm, sizeof nm, "WSI: vkCreateInstance with %d surface exts", cnt); STEP(nm);
-        if (((PFN_vkCreateInstance)gipa(NULL, "vkCreateInstance"))(&i2, NULL, &in2)) { printf("  create failed\n"); continue; }
+        { VkResult rr = ((PFN_vkCreateInstance)gipa(NULL, "vkCreateInstance"))(&i2, NULL, &in2); if (rr) { printf("  create failed r=%d\n", (int)rr); continue; } }
         PFN_vkEnumeratePhysicalDevices e2 = (PFN_vkEnumeratePhysicalDevices)gipa(in2, "vkEnumeratePhysicalDevices"); uint32_t k = 1; VkPhysicalDevice p2; e2(in2, &k, &p2);
         PFN_vkCreateWin32SurfaceKHR cs = (PFN_vkCreateWin32SurfaceKHR)gipa(in2, "vkCreateWin32SurfaceKHR");
         PFN_vkGetPhysicalDeviceSurfaceSupportKHR sup = (PFN_vkGetPhysicalDeviceSurfaceSupportKHR)gipa(in2, "vkGetPhysicalDeviceSurfaceSupportKHR");
