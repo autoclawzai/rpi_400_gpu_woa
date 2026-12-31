@@ -168,7 +168,8 @@ typedef struct _MBX3 { ULONG TotalBuffer, RequestResponse, TagID, ResponseLength
 #define LOGCCH 4096
 #define MAXBO 256
 #define VA_FIRST_PAGE 0x100     /* 1 MB; below it: fixed selftest region */
-typedef struct _V3D_BO { BOOLEAN used; PMDL mdl; ULONG va, pages; PVOID uva; PEPROCESS owner; } V3D_BO;
+typedef struct _V3D_BO { BOOLEAN used; PMDL mdl; ULONG va, pages; PVOID uva; PEPROCESS owner; WDFFILEOBJECT fo; } V3D_BO;
+#define MAX_TOTAL_PAGES (768UL * 1024 * 1024 / 4096)   /* cap on pinned BO memory (4 GB device) */
 #pragma pack(push, 4)
 typedef struct _BO_CREATE_IN { ULONG size; } BO_CREATE_IN;
 typedef struct _BO_CREATE_OUT { ULONG status, handle, gpuVa, size; } BO_CREATE_OUT;
@@ -202,7 +203,8 @@ typedef struct _V3D_CTX {
     BOOLEAN up;
     PULONG pt; ULONG ptBytes; PVOID scratch; PVOID data;
     PWCHAR log;
-    V3D_BO bo[MAXBO]; PULONG vaMap; ULONG vaPages;
+    V3D_BO bo[MAXBO]; PULONG vaMap; ULONG vaPages; ULONG totalPages;
+    FAST_MUTEX lock;      /* serializes IOCTLs against EvtFileCleanup */
 } V3D_CTX, *PV3D_CTX;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(V3D_CTX, GetCtx)
 
@@ -212,6 +214,7 @@ EVT_WDF_DEVICE_PREPARE_HARDWARE EvtPrepareHardware;
 EVT_WDF_DEVICE_FILTER_RESOURCE_REQUIREMENTS EvtFilterAddReq;
 EVT_WDF_DEVICE_RELEASE_HARDWARE EvtReleaseHardware;
 EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL EvtIoDeviceControl;
+EVT_WDF_FILE_CLEANUP EvtFileCleanup;
 KSERVICE_ROUTINE V3dIsr;
 KDEFERRED_ROUTINE V3dDpc;
 
@@ -608,12 +611,13 @@ static ULONG VaAlloc(PV3D_CTX c, ULONG pages)
 static VOID VaFree(PV3D_CTX c, ULONG page, ULONG pages)
 { ULONG k; for (k = page; k < page + pages; k++) c->vaMap[k / 32] &= ~(1UL << (k % 32)); }
 
-static NTSTATUS BoCreate(PV3D_CTX c, ULONG size, BO_CREATE_OUT *o)
+static NTSTATUS BoCreate(PV3D_CTX c, WDFFILEOBJECT fo, ULONG size, BO_CREATE_OUT *o)
 {
     PHYSICAL_ADDRESS lo = {0}, hi, skip = {0}; PMDL mdl; ULONG pages, h, va, i; PPFN_NUMBER pfn;
     if (!c->up) return STATUS_DEVICE_NOT_READY;
     if (!size || size > 64 * 1024 * 1024) return STATUS_INVALID_PARAMETER;
     pages = (size + PAGE_SIZE - 1) / PAGE_SIZE;
+    if (c->totalPages + pages > MAX_TOTAL_PAGES) return STATUS_QUOTA_EXCEEDED;
     for (h = 0; h < MAXBO && c->bo[h].used; h++);
     if (h == MAXBO) return STATUS_INSUFFICIENT_RESOURCES;
     hi.QuadPart = 0x3c000000;
@@ -625,7 +629,7 @@ static NTSTATUS BoCreate(PV3D_CTX c, ULONG size, BO_CREATE_OUT *o)
     for (i = 0; i < pages; i++) c->pt[va + i] = PTE_WRITEABLE | PTE_VALID | (ULONG)pfn[i];
     KeMemoryBarrier();
     MmuFlush(c);
-    c->bo[h].used = TRUE; c->bo[h].mdl = mdl; c->bo[h].va = va; c->bo[h].pages = pages; c->bo[h].uva = NULL; c->bo[h].owner = NULL;
+    c->bo[h].used = TRUE; c->bo[h].mdl = mdl; c->bo[h].va = va; c->bo[h].pages = pages; c->bo[h].uva = NULL; c->bo[h].owner = NULL; c->bo[h].fo = fo; c->totalPages += pages;
     o->handle = h + 1; o->gpuVa = va * PAGE_SIZE; o->size = pages * PAGE_SIZE;
     return STATUS_SUCCESS;
 }
@@ -652,6 +656,7 @@ static NTSTATUS BoFreeOne(PV3D_CTX c, ULONG idx, BOOLEAN force)
     if (c->pt) { for (i = 0; i < b->pages; i++) c->pt[b->va + i] = 0; KeMemoryBarrier(); if (c->up) MmuFlush(c); }
     VaFree(c, b->va, b->pages);
     MmFreePagesFromMdl(b->mdl); ExFreePool(b->mdl);
+    if (c->totalPages >= b->pages) c->totalPages -= b->pages;
     RtlZeroMemory(b, sizeof *b);
     UNREFERENCED_PARAMETER(force);
     return STATUS_SUCCESS;
@@ -724,7 +729,7 @@ static BOOLEAN ClOvfAdd(PV3D_CTX c, ULONG *ovf, ULONG *n)
     BO_CREATE_OUT bo;
     if (*n >= MAXOVF) return FALSE;
     RtlZeroMemory(&bo, sizeof bo);
-    if (!NT_SUCCESS(BoCreate(c, OVERFLOW_BYTES, &bo))) return FALSE;
+    if (!NT_SUCCESS(BoCreate(c, NULL, OVERFLOW_BYTES, &bo))) return FALSE;
     ovf[(*n)++] = bo.handle;
     WR(c->core, PTB_BPOA, bo.gpuVa);
     WR(c->core, PTB_BPOS, bo.size);
@@ -853,7 +858,7 @@ static BOOLEAN HandleBin(PV3D_CTX c, WDFREQUEST Request, ULONG Code)
     case IOCTL_V3D_BO_CREATE: {
         BO_CREATE_OUT *o; BO_CREATE_IN *i;
         if (!NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof *i, &in, &il)) || !NT_SUCCESS(WdfRequestRetrieveOutputBuffer(Request, sizeof *o, &out, &ol))) break;
-        i = in; o = out; { ULONG sz = i->size; RtlZeroMemory(o, sizeof *o); o->status = BoCreate(c, sz, o); }
+        i = in; o = out; { ULONG sz = i->size; RtlZeroMemory(o, sizeof *o); o->status = BoCreate(c, WdfRequestGetFileObject(Request), sz, o); }
         WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, sizeof *o); return TRUE; }
     case IOCTL_V3D_BO_MAP: {
         BO_MAP_OUT *o; BO_H_IN *i;
@@ -915,6 +920,7 @@ NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     pnp.EvtDevicePrepareHardware = EvtPrepareHardware;
     pnp.EvtDeviceReleaseHardware = EvtReleaseHardware;
     WdfDeviceInitSetPnpPowerEventCallbacks(DeviceInit, &pnp);
+    { WDF_FILEOBJECT_CONFIG fc; WDF_FILEOBJECT_CONFIG_INIT(&fc, NULL, NULL, EvtFileCleanup); WdfDeviceInitSetFileObjectConfig(DeviceInit, &fc, WDF_NO_OBJECT_ATTRIBUTES); }
     { WDF_FDO_EVENT_CALLBACKS fdo; WDF_FDO_EVENT_CALLBACKS_INIT(&fdo); fdo.EvtDeviceFilterAddResourceRequirements = EvtFilterAddReq; WdfFdoInitSetEventCallbacks(DeviceInit, &fdo); }
     { DECLARE_CONST_UNICODE_STRING(sddl, L"D:P(A;;GA;;;SY)(A;;GA;;;BA)"); WdfDeviceInitAssignSDDLString(DeviceInit, &sddl); }
     { DECLARE_CONST_UNICODE_STRING(nm, L"\\Device\\V3DGpu"); st = WdfDeviceInitAssignName(DeviceInit, &nm); if (!NT_SUCCESS(st)) return st; }
@@ -923,6 +929,7 @@ NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     if (!NT_SUCCESS(st)) return st;
     c = GetCtx(dev);
     c->Device = dev;
+    ExInitializeFastMutex(&c->lock);
     KeInitializeEvent(&c->evt, NotificationEvent, FALSE);
     KeInitializeDpc(&c->dpc, V3dDpc, c);
     c->log = (PWCHAR)ExAllocatePool2(POOL_FLAG_PAGED, LOGCCH * sizeof(WCHAR), 'd3vG');
@@ -982,9 +989,30 @@ NTSTATUS EvtReleaseHardware(WDFDEVICE Device, WDFCMRESLIST Translated)
     return STATUS_SUCCESS;
 }
 
+static VOID IoctlLocked(PV3D_CTX c, WDFREQUEST Request, size_t OutLen, size_t InLen, ULONG Code);
 VOID EvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request, size_t OutLen, size_t InLen, ULONG Code)
 {
-    PV3D_CTX c = GetCtx(WdfIoQueueGetDevice(Queue)); NTSTATUS st = STATUS_INVALID_DEVICE_REQUEST;
+    PV3D_CTX c = GetCtx(WdfIoQueueGetDevice(Queue));
+    ExAcquireFastMutex(&c->lock);
+    IoctlLocked(c, Request, OutLen, InLen, Code);
+    ExReleaseFastMutex(&c->lock);
+}
+/* Process exit / handle close: free every BO created through this file object so a crashed client cannot leak pinned memory or GPU VA. */
+VOID EvtFileCleanup(WDFFILEOBJECT FileObject)
+{
+    PV3D_CTX c = GetCtx(WdfFileObjectGetDevice(FileObject)); ULONG i, freed = 0, kept = 0;
+    ExAcquireFastMutex(&c->lock);
+    for (i = 0; i < MAXBO; i++) {
+        if (!c->bo[i].used || c->bo[i].fo != FileObject) continue;
+        if (c->bo[i].uva && c->bo[i].owner != PsGetCurrentProcess()) { c->bo[i].fo = NULL; kept++; continue; }   /* mapped in another process: unsafe to free, leak instead of corrupting */
+        if (NT_SUCCESS(BoFreeOne(c, i, TRUE))) freed++;
+    }
+    ExReleaseFastMutex(&c->lock);
+    KdPrint(("v3d: file cleanup freed %lu BOs, %lu orphaned\n", freed, kept));
+}
+static VOID IoctlLocked(PV3D_CTX c, WDFREQUEST Request, size_t OutLen, size_t InLen, ULONG Code)
+{
+    NTSTATUS st = STATUS_INVALID_DEVICE_REQUEST;
     PVOID out = NULL; size_t got = 0, bytes = 0;
     UNREFERENCED_PARAMETER(InLen);
     if (HandleBin(c, Request, Code)) return;
