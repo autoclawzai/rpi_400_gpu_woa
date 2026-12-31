@@ -16,12 +16,10 @@ jobs:
           echo "REF $ref"
           git clone -q --depth 1 --branch $ref $url mesa
           f=mesa/src/vulkan/runtime/vk_queue.c
-          echo '=== vk_queue.c: finish / thread'
-          grep -n 'submit_thread\|vk_queue_finish\|thrd_\|mtx_destroy\|cnd_destroy' $f
-          a=$(grep -n '^vk_queue_submit_thread_func' $f | cut -d: -f1); sed -n "$((a-2)),$((a+60))p" $f
-          b=$(grep -n '^vk_queue_finish' $f | cut -d: -f1); sed -n "$((b-2)),$((b+40))p" $f
-          c=$(grep -n '^vk_queue_stop_submit_thread' $f | cut -d: -f1); sed -n "$((c-2)),$((c+30))p" $f
-          echo '=== threads_win32 thrd_join'
-          ls mesa/src/c11/impl/
-          grep -n 'thrd_join' -A25 mesa/src/c11/impl/threads_win32.c | head -60
-          grep -n 'mtx_lock\|mtx_destroy' -B1 -A12 mesa/src/c11/impl/threads_win32.c | head -80
+          echo '=== vk_queue_submit_final'
+          a=$(grep -n '^vk_queue_submit_final' $f | cut -d: -f1); sed -n "$((a-2)),$((a+140))p" $f
+          echo '=== v3dv DestroyDevice'
+          g=mesa/src/broadcom/vulkan/v3dv_device.c
+          a=$(grep -n '^v3dv_DestroyDevice' $g | cut -d: -f1); sed -n "$((a-2)),$((a+60))p" $g
+          echo '=== v3dv queue finish'
+          grep -n 'queue_finish\|v3dv_queue_finish' -A12 mesa/src/broadcom/vulkan/v3dv_queue.c | head -40
