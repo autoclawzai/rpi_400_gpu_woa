@@ -15,11 +15,9 @@ jobs:
           if [ -z "$ref" ]; then ref=$(git ls-remote --tags --refs $url 'mesa-*' | sed 's#.*refs/tags/##' | grep -E '^mesa-[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1); fi
           echo "REF $ref"
           git clone -q --depth 1 --branch $ref $url mesa
-          f=mesa/src/vulkan/runtime/vk_queue.c
-          echo '=== vk_queue_submit_final'
-          a=$(grep -n '^vk_queue_submit_final' $f | cut -d: -f1); sed -n "$((a-2)),$((a+140))p" $f
-          echo '=== v3dv DestroyDevice'
-          g=mesa/src/broadcom/vulkan/v3dv_device.c
-          a=$(grep -n '^v3dv_DestroyDevice' $g | cut -d: -f1); sed -n "$((a-2)),$((a+60))p" $g
-          echo '=== v3dv queue finish'
-          grep -n 'queue_finish\|v3dv_queue_finish' -A12 mesa/src/broadcom/vulkan/v3dv_queue.c | head -40
+          echo '=== v3dv_utrace fini/init'
+          grep -n 'v3dv_utrace_context_fini\|v3dv_utrace_context_init' -A25 mesa/src/broadcom/vulkan/v3dv_utrace.c | head -90
+          echo '=== u_trace_context_fini'
+          grep -n '^u_trace_context_fini' -B2 -A40 mesa/src/util/perf/u_trace.c
+          echo '=== u_trace_context_init'
+          grep -n '^u_trace_context_init' -A75 mesa/src/util/perf/u_trace.c
