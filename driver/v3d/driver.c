@@ -204,7 +204,7 @@ typedef struct _V3D_CTX {
     PULONG pt; ULONG ptBytes; PVOID scratch; PVOID data;
     PWCHAR log;
     V3D_BO bo[MAXBO]; PULONG vaMap; ULONG vaPages; ULONG totalPages;
-    FAST_MUTEX lock;      /* serializes IOCTLs against EvtFileCleanup */
+    KEVENT lock;          /* synchronization event used as a mutex between IOCTLs and EvtFileCleanup (NOT a fast mutex: that blocks the special kernel APCs that complete synchronous IRPs to RPIQ -> deadlock) */
 } V3D_CTX, *PV3D_CTX;
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(V3D_CTX, GetCtx)
 
@@ -929,7 +929,7 @@ NTSTATUS EvtDeviceAdd(WDFDRIVER Driver, PWDFDEVICE_INIT DeviceInit)
     if (!NT_SUCCESS(st)) return st;
     c = GetCtx(dev);
     c->Device = dev;
-    ExInitializeFastMutex(&c->lock);
+    KeInitializeEvent(&c->lock, SynchronizationEvent, TRUE);
     KeInitializeEvent(&c->evt, NotificationEvent, FALSE);
     KeInitializeDpc(&c->dpc, V3dDpc, c);
     c->log = (PWCHAR)ExAllocatePool2(POOL_FLAG_PAGED, LOGCCH * sizeof(WCHAR), 'd3vG');
@@ -993,21 +993,21 @@ static VOID IoctlLocked(PV3D_CTX c, WDFREQUEST Request, size_t OutLen, size_t In
 VOID EvtIoDeviceControl(WDFQUEUE Queue, WDFREQUEST Request, size_t OutLen, size_t InLen, ULONG Code)
 {
     PV3D_CTX c = GetCtx(WdfIoQueueGetDevice(Queue));
-    ExAcquireFastMutex(&c->lock);
+    KeWaitForSingleObject(&c->lock, Executive, KernelMode, FALSE, NULL);
     IoctlLocked(c, Request, OutLen, InLen, Code);
-    ExReleaseFastMutex(&c->lock);
+    KeSetEvent(&c->lock, IO_NO_INCREMENT, FALSE);
 }
 /* Process exit / handle close: free every BO created through this file object so a crashed client cannot leak pinned memory or GPU VA. */
 VOID EvtFileCleanup(WDFFILEOBJECT FileObject)
 {
     PV3D_CTX c = GetCtx(WdfFileObjectGetDevice(FileObject)); ULONG i, freed = 0, kept = 0;
-    ExAcquireFastMutex(&c->lock);
+    KeWaitForSingleObject(&c->lock, Executive, KernelMode, FALSE, NULL);
     for (i = 0; i < MAXBO; i++) {
         if (!c->bo[i].used || c->bo[i].fo != FileObject) continue;
         if (c->bo[i].uva && c->bo[i].owner != PsGetCurrentProcess()) { c->bo[i].fo = NULL; kept++; continue; }   /* mapped in another process: unsafe to free, leak instead of corrupting */
         if (NT_SUCCESS(BoFreeOne(c, i, TRUE))) freed++;
     }
-    ExReleaseFastMutex(&c->lock);
+    KeSetEvent(&c->lock, IO_NO_INCREMENT, FALSE);
     KdPrint(("v3d: file cleanup freed %lu BOs, %lu orphaned\n", freed, kept));
 }
 static VOID IoctlLocked(PV3D_CTX c, WDFREQUEST Request, size_t OutLen, size_t InLen, ULONG Code)
