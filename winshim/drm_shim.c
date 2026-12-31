@@ -447,6 +447,10 @@ static LONG CALLBACK shim_veh(PEXCEPTION_POINTERS ep)
         char *a = (char *)ep->ExceptionRecord->ExceptionAddress;
         shim_log("EXCEPTION 0x%08lx at %p (%s +0x%llx)\n", c, a, (a >= g_modbase && a < g_modbase + g_modsize) ? "icd" : "other", (unsigned long long)(a - g_modbase));
         shim_bt("exception");
+        shim_log("tid=%lu av: op=%llu addr=%p nparams=%lu\n", GetCurrentThreadId(), (unsigned long long)ep->ExceptionRecord->ExceptionInformation[0], (void *)ep->ExceptionRecord->ExceptionInformation[1], ep->ExceptionRecord->NumberParameters);
+#if defined(_M_ARM64)
+        shim_log("regs x0=%p x1=%p x2=%p x19=%p x20=%p sp=%p\n", (void *)ep->ContextRecord->X0, (void *)ep->ContextRecord->X1, (void *)ep->ContextRecord->X2, (void *)ep->ContextRecord->X19, (void *)ep->ContextRecord->X20, (void *)ep->ContextRecord->Sp);
+#endif
 #if defined(_M_ARM64)
         {
             CONTEXT *cx = ep->ContextRecord; ULONG_PTR fp = (ULONG_PTR)cx->Fp; int k;
