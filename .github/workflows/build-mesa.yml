@@ -122,6 +122,7 @@ jobs:
           & clang-cl /nologo /MT /O1 /Imesa\include /Itests\vk tests\vk\vkwin.c /Fe:rel\vkwin.exe /link /nologo user32.lib gdi32.lib 2>&1 | Out-String | Write-Host
           & clang-cl /nologo /MT /O1 /Imesa\include tests\vk\vkprobe.c /Fe:rel\vkprobe.exe /link /nologo user32.lib 2>&1 | Out-String | Write-Host
           & clang-cl /nologo /MT /O1 tests\drv\boleak.c /Fe:rel\boleak.exe /link /nologo 2>&1 | Out-String | Write-Host
+          & clang-cl /nologo /MT /O1 tests\drv\hangtest.c /Fe:rel\hangtest.exe /link /nologo 2>&1 | Out-String | Write-Host
           if (-not (Test-Path rel\vkwin.exe)) { Write-Host 'vkwin.exe build FAILED' }
           Copy-Item tests\vk\fill.comp rel\ -ErrorAction SilentlyContinue
           & llvm-readobj --coff-imports $dll.FullName | Select-String 'Name: .*\.dll' | % { Write-Host "IMP| $_" }
