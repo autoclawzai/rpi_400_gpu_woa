@@ -601,15 +601,16 @@ static ULONG VaAlloc(PV3D_CTX c, ULONG pages)
 {
     ULONG limit = c->ptBytes / sizeof(ULONG), start = 0, run = 0, i;
     if (!c->vaMap) return 0;
+    pages = (pages + 31) & ~31UL;                       /* 128 KB GMP granularity (like Linux v3d) */
     for (i = VA_FIRST_PAGE; i < limit; i++) {
         if (c->vaMap[i / 32] & (1UL << (i % 32))) { run = 0; continue; }
-        if (run == 0) start = i;
+        if (run == 0) { if (i % 32) continue; start = i; }
         if (++run == pages) { ULONG k; for (k = start; k < start + pages; k++) c->vaMap[k / 32] |= (1UL << (k % 32)); return start; }
     }
     return 0;
 }
 static VOID VaFree(PV3D_CTX c, ULONG page, ULONG pages)
-{ ULONG k; for (k = page; k < page + pages; k++) c->vaMap[k / 32] &= ~(1UL << (k % 32)); }
+{ ULONG k; pages = (pages + 31) & ~31UL; for (k = page; k < page + pages; k++) c->vaMap[k / 32] &= ~(1UL << (k % 32)); }
 
 static NTSTATUS BoCreate(PV3D_CTX c, WDFFILEOBJECT fo, ULONG size, BO_CREATE_OUT *o)
 {
