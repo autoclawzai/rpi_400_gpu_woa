@@ -315,6 +315,17 @@ static int drmIoctl_impl(int fd, unsigned long req, void *arg)
         if (kio(fd, K_CL, in, sizeof in, out, sizeof out)) return -1;
         shim_log("SUBMIT_CL status=0x%x bcl=%x-%x rcl=%x-%x core=0x%x hub=0x%x ct0cs=0x%x ct1cs=0x%x ooms=%u usec=%u\n",
                  out[0], a->bcl_start, a->bcl_end, a->rcl_start, a->rcl_end, out[2], out[1], out[5], out[6], out[4], out[3]);
+        if (getenv("V3D_DUMPALL") && a->qma) {
+            uint32_t k5; const uint32_t *hl5 = (const uint32_t *)(uintptr_t)a->bo_handles;
+            for (k5 = 0; k5 < a->bo_handle_count && k5 < 64; k5++) {
+                uint32_t hh = hl5[k5], o5; uint8_t *pp; static char lb5[2048]; int ln;
+                if (hh >= MAXBO || !g_bo[hh].va || (g_bo[hh].va != a->qma && g_bo[hh].va != a->qts)) continue;
+                pp = bo_ptr(fd, hh); if (!pp) continue;
+                ln = sprintf(lb5, "  ok %s head (va 0x%x qms=%x):", g_bo[hh].va == a->qma ? "QMA" : "QTS", g_bo[hh].va, a->qms);
+                for (o5 = 0; o5 < 128; o5++) ln += sprintf(lb5 + ln, "%s%02x", o5 % 16 ? " " : "\n   ", pp[o5]);
+                shim_log("%s\n", lb5);
+            }
+        }
         if (out[1] & 0x38) shim_log("  CL mmu flags: hub=0x%x vio_id=0x%x vio_addr=0x%x mmu_ctl=0x%x\n", out[1], out[7], out[8], out[9]);
         if (out[0]) {
             uint32_t k, bi; const uint32_t *hl = (const uint32_t *)(uintptr_t)a->bo_handles;
