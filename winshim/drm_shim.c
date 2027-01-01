@@ -315,7 +315,23 @@ static int drmIoctl_impl(int fd, unsigned long req, void *arg)
         shim_log("SUBMIT_CL status=0x%x bcl=%x-%x rcl=%x-%x core=0x%x hub=0x%x ct0cs=0x%x ct1cs=0x%x ooms=%u usec=%u\n",
                  out[0], a->bcl_start, a->bcl_end, a->rcl_start, a->rcl_end, out[2], out[1], out[5], out[6], out[4], out[3]);
         if (out[1] & 0x38) shim_log("  CL mmu flags: hub=0x%x vio_id=0x%x vio_addr=0x%x mmu_ctl=0x%x\n", out[1], out[7], out[8], out[9]);
-        if (out[0]) { shim_log("  CL fault: vio_id=0x%x vio_addr=0x%x mmu_ctl=0x%x ct0ca=0x%x ct1ca=0x%x\n", out[7], out[8], out[9], out[10], out[11]); errno = EIO; return -1; }
+        if (out[0]) {
+            uint32_t k, bi; const uint32_t *hl = (const uint32_t *)(uintptr_t)a->bo_handles;
+            shim_log("  CL fault: vio_id=0x%x vio_addr=0x%x mmu_ctl=0x%x ct0ca=0x%x ct1ca=0x%x\n", out[7], out[8], out[9], out[10], out[11]);
+            shim_log("  CL qma=%x qms=%x qts=%x flags=%x bo_handle_count=%u\n", a->qma, a->qms, a->qts, a->flags, a->bo_handle_count);
+            for (k = 0; k < a->bo_handle_count && k < 64; k++) shim_log("  CL bo[%u] handle=%u va=0x%x size=0x%x\n", k, hl[k], g_bo[hl[k] < MAXBO ? hl[k] : 0].va, g_bo[hl[k] < MAXBO ? hl[k] : 0].size);
+            for (bi = 0; bi < 2; bi++) {
+                uint32_t st = bi ? a->rcl_start : a->bcl_start, en = bi ? a->rcl_end : a->bcl_end, h2;
+                for (h2 = 1; h2 < MAXBO; h2++) if (g_bo[h2].va && st >= g_bo[h2].va && st < g_bo[h2].va + g_bo[h2].size) {
+                    uint8_t *pp = bo_ptr(fd, h2); uint32_t o2, len = en - st; if (len > 512) len = 512;
+                    if (!pp) break;
+                    shim_log("  %s dump (bo %u, %u bytes):", bi ? "RCL" : "BCL", h2, en - st);
+                    for (o2 = 0; o2 < len; o2++) { if (o2 % 16 == 0) shim_log("\n   %04x:", o2); shim_log(" %02x", pp[st - g_bo[h2].va + o2]); }
+                    shim_log("\n"); break;
+                }
+            }
+            errno = EIO; return -1;
+        }
         ms_post(a->extensions, a->out_sync);
         return 0;
     }
