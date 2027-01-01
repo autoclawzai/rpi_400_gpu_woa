@@ -437,6 +437,8 @@ static BOOLEAN AllocMemory(PV3D_CTX c)
     RtlZeroMemory(c->pt, c->ptBytes); RtlZeroMemory(c->scratch, PAGE_SIZE); RtlFillMemory(c->data, DATA_BYTES, 0xA5);
     dpa = MmGetPhysicalAddress(c->data).QuadPart;
     for (i = 0; i < DATA_BYTES / PAGE_SIZE; i++) c->pt[(GPU_VA_DATA / PAGE_SIZE) + i] = PTE_WRITEABLE | PTE_VALID | (ULONG)((dpa >> 12) + i);
+    { ULONG sp = (ULONG)(MmGetPhysicalAddress(c->scratch).QuadPart >> 12);      /* experiment: unmapped low VA -> writable scratch page */
+      for (i = 0; i < VA_FIRST_PAGE; i++) if (!c->pt[i]) c->pt[i] = PTE_WRITEABLE | PTE_VALID | sp; }
     KeMemoryBarrier();
     Log(c, L"pt=%luKB@0x%llx data@0x%llx; ", c->ptBytes / 1024, MmGetPhysicalAddress(c->pt).QuadPart, dpa);
     return TRUE;
