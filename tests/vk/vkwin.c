@@ -16,8 +16,12 @@
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 
+#ifndef W
 #define W 512
+#endif
+#ifndef H
 #define H 512
+#endif
 
 static PFN_vkVoidFunction (VKAPI_PTR *icd_gipa)(VkInstance, const char *);
 static PFN_vkVoidFunction (VKAPI_PTR *dev_gdpa)(VkDevice, const char *);
