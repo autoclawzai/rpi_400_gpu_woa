@@ -331,11 +331,19 @@ static int drmIoctl_impl(int fd, unsigned long req, void *arg)
                     shim_log("\n"); break;
                 }
             }
+            for (k = 0; k < a->bo_handle_count && k < 64; k++) {      /* QMA / QTS heads first, one write each */
+                uint32_t hh = hl[k], o4; uint8_t *pp; static char lb[8192]; int ln;
+                if (hh >= MAXBO || !g_bo[hh].va || (g_bo[hh].va != a->qma && g_bo[hh].va != a->qts)) continue;
+                pp = bo_ptr(fd, hh); if (!pp) continue;
+                ln = sprintf(lb, "  %s head (va 0x%x):", g_bo[hh].va == a->qma ? "QMA" : "QTS", g_bo[hh].va);
+                for (o4 = 0; o4 < 512; o4++) ln += sprintf(lb + ln, "%s%02x", o4 % 16 ? " " : "\n   ", pp[o4]);
+                shim_log("%s\n", lb);
+            }
             for (k = 0; k < a->bo_handle_count && k < 64; k++) {      /* small referenced BOs (generic tile list etc.) */
                 uint32_t hh = hl[k], o3; uint8_t *pp;
                 uint32_t nd = 192;
                 if (hh >= MAXBO || !g_bo[hh].va || g_bo[hh].va == a->bcl_start || g_bo[hh].va == a->rcl_start) continue;
-                if (g_bo[hh].size > 0x1000) { if (g_bo[hh].va == a->qma || g_bo[hh].va == a->qts) nd = 320; else continue; }
+                if (g_bo[hh].size > 0x1000) continue;
                 pp = bo_ptr(fd, hh); if (!pp) continue;
                 shim_log("  BO %u (va 0x%x) first %u bytes:", hh, g_bo[hh].va, nd);
                 for (o3 = 0; o3 < nd; o3++) { if (o3 % 16 == 0) shim_log("\n   %04x:", o3); shim_log(" %02x", pp[o3]); }
