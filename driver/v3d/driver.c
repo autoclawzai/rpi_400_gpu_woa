@@ -780,7 +780,7 @@ static NTSTATUS ClRun(PV3D_CTX c, CL_IN *in, CL_OUT *o)
     if (haveBin) {
         if (!ClOvfAdd(c, ovf, &nOvf)) { st = STATUS_INSUFFICIENT_RESOURCES; goto cleanup; }   /* pre-arm overflow memory */
         if (in->qma) { WR(c->core, CLE_CT0QMA, in->qma); WR(c->core, CLE_CT0QMS, in->qms); }
-        if (in->qts) WR(c->core, CLE_CT0QTS, CLE_QTS_ENABLE | in->qts);
+        if (in->qts) WR(c->core, CLE_CT0QTS, (in->qts & 3) ? in->qts : (CLE_QTS_ENABLE | in->qts));   /* low bits set by caller = experiment override */
         WR(c->core, CLE_CT0QBA, in->bclStart);
         WR(c->core, CLE_CT0QEA, in->bclEnd);
         r = ClWait(c, INT_FLDONE, ms, ovf, &nOvf, &o->ooms);

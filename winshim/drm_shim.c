@@ -311,6 +311,7 @@ static int drmIoctl_impl(int fd, unsigned long req, void *arg)
         ms_pre(a->extensions);
         in[0] = a->bcl_start; in[1] = a->bcl_end; in[2] = a->rcl_start; in[3] = a->rcl_end;
         in[4] = a->qma; in[5] = a->qms; in[6] = a->qts; in[7] = 3000;
+        { const char *e; if ((e = getenv("V3D_QTSX"))) in[6] |= (uint32_t)strtoul(e, NULL, 16) & 3; if (getenv("V3D_NOQTS")) in[6] = 0; if ((e = getenv("V3D_QMS"))) in[5] = (uint32_t)strtoul(e, NULL, 16); }
         if (kio(fd, K_CL, in, sizeof in, out, sizeof out)) return -1;
         shim_log("SUBMIT_CL status=0x%x bcl=%x-%x rcl=%x-%x core=0x%x hub=0x%x ct0cs=0x%x ct1cs=0x%x ooms=%u usec=%u\n",
                  out[0], a->bcl_start, a->bcl_end, a->rcl_start, a->rcl_end, out[2], out[1], out[5], out[6], out[4], out[3]);
