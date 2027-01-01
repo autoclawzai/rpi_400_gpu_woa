@@ -16,10 +16,14 @@
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
 
-#ifndef W
+#ifdef VKW_W
+#define W VKW_W
+#else
 #define W 512
 #endif
-#ifndef H
+#ifdef VKW_H
+#define H VKW_H
+#else
 #define H 512
 #endif
 
