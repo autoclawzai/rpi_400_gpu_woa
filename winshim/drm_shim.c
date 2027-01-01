@@ -373,10 +373,13 @@ static int drmIoctl_impl(int fd, unsigned long req, void *arg)
         int f = sf_new(); if (f < 0) { errno = EMFILE; return -1; } m->fence = f; return 0;
     }
     /* syncobj emulation */
+    if (getenv("V3D_SYNCLOG") && (((req >> 8) & 0xff) == 'd') && (req & 0xff) >= 0xa0 && (req & 0xff) <= 0xcf) {
+        shim_log("syncioctl nr=0x%x\n", (unsigned)(req & 0xff));
+    }
     if (req == DRM_IOCTL_SYNCOBJ_CREATE) { struct drm_syncobj_create *a = arg; a->handle = sy_new((a->flags & DRM_SYNCOBJ_CREATE_SIGNALED) != 0); if (!a->handle) { errno = ENOMEM; return -1; } return 0; }
     if (req == DRM_IOCTL_SYNCOBJ_DESTROY) { struct drm_syncobj_destroy *a = arg; if (a->handle && a->handle < MAXSY) { g_sy[a->handle] = 0; g_syused[a->handle] = 0; } return 0; }
-    if (req == DRM_IOCTL_SYNCOBJ_RESET) { struct drm_syncobj_array *a = arg; uint32_t *h = (uint32_t *)(uintptr_t)a->handles, i; for (i = 0; i < a->count_handles; i++) if (h[i] < MAXSY) g_sy[h[i]] = 0; return 0; }
-    if (req == DRM_IOCTL_SYNCOBJ_SIGNAL) { struct drm_syncobj_array *a = arg; uint32_t *h = (uint32_t *)(uintptr_t)a->handles, i; for (i = 0; i < a->count_handles; i++) sy_signal(h[i], 1); return 0; }
+    if (req == DRM_IOCTL_SYNCOBJ_RESET) { struct drm_syncobj_array *a = arg; uint32_t *h = (uint32_t *)(uintptr_t)a->handles, i; for (i = 0; i < a->count_handles; i++) { if (h[i] < MAXSY) g_sy[h[i]] = 0; if (getenv("V3D_SYNCLOG")) shim_log("   RESET h=%u\n", h[i]); } return 0; }
+    if (req == DRM_IOCTL_SYNCOBJ_SIGNAL) { struct drm_syncobj_array *a = arg; uint32_t *h = (uint32_t *)(uintptr_t)a->handles, i; for (i = 0; i < a->count_handles; i++) { sy_signal(h[i], 1); if (getenv("V3D_SYNCLOG")) shim_log("   SIGNAL h=%u\n", h[i]); } return 0; }
     if (req == DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL) { struct drm_syncobj_timeline_array *a = arg; uint32_t *h = (uint32_t *)(uintptr_t)a->handles, i; uint64_t *pt = (uint64_t *)(uintptr_t)a->points; for (i = 0; i < a->count_handles; i++) sy_signal(h[i], pt[i]); return 0; }
     if (req == DRM_IOCTL_SYNCOBJ_WAIT) { struct drm_syncobj_wait *a = arg; return sy_wait((uint32_t *)(uintptr_t)a->handles, NULL, a->count_handles, a->timeout_nsec, a->flags, &a->first_signaled); }
     if (req == DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT) { struct drm_syncobj_timeline_wait *a = arg; return sy_wait((uint32_t *)(uintptr_t)a->handles, (uint64_t *)(uintptr_t)a->points, a->count_handles, a->timeout_nsec, a->flags, &a->first_signaled); }
