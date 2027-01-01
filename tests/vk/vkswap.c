@@ -50,6 +50,34 @@ int main(int argc, char **argv)
     D(vkBeginCommandBuffer); D(vkEndCommandBuffer); D(vkCmdPipelineBarrier); D(vkCmdClearColorImage); D(vkQueueSubmit); D(vkCreateSemaphore); D(vkCreateFence);
     D(vkWaitForFences); D(vkResetFences); D(vkResetCommandBuffer); D(vkDeviceWaitIdle); D(vkDestroySwapchainKHR);
     VkQueue q; vkGetDeviceQueue(dev, 0, 0, &q);
+    if (argc > 5 && argv[5][0] == 'o') {   /* mode "own": clear a normal (non-swapchain) image, OPTIMAL and LINEAR, no WSI involved */
+        PFN_vkGetPhysicalDeviceMemoryProperties gmp = (PFN_vkGetPhysicalDeviceMemoryProperties)gipa(inst, "vkGetPhysicalDeviceMemoryProperties");
+        VkPhysicalDeviceMemoryProperties mp; gmp(pd, &mp);
+        D(vkCreateImage); D(vkGetImageMemoryRequirements); D(vkAllocateMemory); D(vkBindImageMemory); D(vkMapMemory);
+        D(vkCreateCommandPool); D(vkAllocateCommandBuffers); D(vkBeginCommandBuffer); D(vkEndCommandBuffer); D(vkCmdClearColorImage); D(vkCmdPipelineBarrier); D(vkQueueSubmit); D(vkCreateFence); D(vkWaitForFences);
+        VkCommandPoolCreateInfo cp2 = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL, 0, 0 }; VkCommandPool pl; vkCreateCommandPool(dev, &cp2, NULL, &pl);
+        VkCommandBufferAllocateInfo ca2 = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, pl, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1 }; VkCommandBuffer c2; vkAllocateCommandBuffers(dev, &ca2, &c2);
+        int fails = 0;
+        for (int v = 0; v < 4; v++) {
+            int lin = v & 1; uint32_t W = v < 2 ? (uint32_t)cw : 64, H = v < 2 ? (uint32_t)ch : 64;
+            VkImageCreateInfo ii = { VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, NULL, 0, VK_IMAGE_TYPE_2D, VK_FORMAT_B8G8R8A8_UNORM, { W, H, 1 }, 1, 1, VK_SAMPLE_COUNT_1_BIT,
+                lin ? VK_IMAGE_TILING_LINEAR : VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE, 0, NULL, VK_IMAGE_LAYOUT_UNDEFINED };
+            VkImage img; VkResult r = vkCreateImage(dev, &ii, NULL, &img); VkMemoryRequirements mr; vkGetImageMemoryRequirements(dev, img, &mr);
+            uint32_t mt = 0; for (uint32_t i = 0; i < mp.memoryTypeCount; i++) if ((mr.memoryTypeBits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT)) { mt = i; break; }
+            VkMemoryAllocateInfo ma = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, NULL, mr.size, mt }; VkDeviceMemory mem; r |= vkAllocateMemory(dev, &ma, NULL, &mem); r |= vkBindImageMemory(dev, img, mem, 0);
+            VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT }; vkBeginCommandBuffer(c2, &bi);
+            VkImageSubresourceRange rg = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+            VkImageMemoryBarrier b1 = { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, NULL, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_QUEUE_FAMILY_IGNORED, VK_QUEUE_FAMILY_IGNORED, img, rg };
+            vkCmdPipelineBarrier(c2, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b1);
+            VkClearColorValue cv = { { 0.0f, 1.0f, 0.0f, 1.0f } }; vkCmdClearColorImage(c2, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cv, 1, &rg); vkEndCommandBuffer(c2);
+            VkFenceCreateInfo fi2 = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO }; VkFence fe; vkCreateFence(dev, &fi2, NULL, &fe);
+            VkSubmitInfo s2 = { VK_STRUCTURE_TYPE_SUBMIT_INFO, NULL, 0, NULL, NULL, 1, &c2 }; VkResult rs = vkQueueSubmit(q, 1, &s2, fe); VkResult rw = rs ? rs : vkWaitForFences(dev, 1, &fe, VK_TRUE, 8000000000ull);
+            int px = -1; if (!r && !rw && lin) { uint8_t *m; if (!vkMapMemory(dev, mem, 0, mr.size, 0, (void **)&m)) px = m[1]; }
+            LOG("own clear %ux%u %s: setup=%d submit=%d wait=%d%s\n", W, H, lin ? "LINEAR " : "OPTIMAL", (int)r, (int)rs, (int)rw, px >= 0 ? (px == 255 ? "  pixel OK" : "  pixel BAD") : "");
+            if (r || rs || rw) { fails++; break; }
+        }
+        LOG("RESULT: %s (own-image clear test)\n", fails ? "FAIL" : "PASS"); return fails ? 30 : 0;
+    }
     VkSwapchainCreateInfoKHR sc = { VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR };
     sc.surface = sf; sc.minImageCount = cap.minImageCount < 2 ? 2 : cap.minImageCount; sc.imageFormat = sel.format; sc.imageColorSpace = sel.colorSpace; sc.imageExtent = cap.currentExtent;
     if (sc.imageExtent.width == 0xFFFFFFFFu) { sc.imageExtent.width = 640; sc.imageExtent.height = 480; }
