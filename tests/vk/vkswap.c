@@ -1,6 +1,6 @@
 /* vkswap.c - Phase 5 test: REAL swapchain present through the Vulkan loader (VK_KHR_surface + VK_KHR_win32_surface + VK_KHR_swapchain).
  * Opens a window, creates the swapchain, and for N seconds acquires an image, clears it with an animated colour on the V3D GPU
- * (vkCmdClearColorImage) and presents it. Log: vkswap.log next to the exe. Usage: vkswap.exe [seconds] [path\to\vulkan-1.dll] */
+ * (vkCmdClearColorImage) and presents it. Log: vkswap.log next to the exe. Usage: vkswap.exe [seconds] [client_w client_h] [path\to\vulkan-1.dll] */
 #define VK_NO_PROTOTYPES
 #define VK_USE_PLATFORM_WIN32_KHR
 #include <windows.h>
@@ -19,10 +19,12 @@ int main(int argc, char **argv)
 {
     int seconds = argc > 1 ? atoi(argv[1]) : 15; char path[MAX_PATH]; GetModuleFileNameA(NULL, path, MAX_PATH); char *sl = strrchr(path, '\\'); if (sl) *sl = 0;
     char lp[MAX_PATH]; snprintf(lp, sizeof lp, "%s\\vkswap.log", path); lg = fopen(lp, "w");
-    HMODULE vk = LoadLibraryA(argc > 2 ? argv[2] : "C:\\Program Files\\V3D\\vulkan-1.dll"); if (!vk) { LOG("no loader\n"); return 1; }
+    int cw = argc > 3 ? atoi(argv[2]) : 640, ch = argc > 3 ? atoi(argv[3]) : 448;
+    HMODULE vk = LoadLibraryA(argc > 4 ? argv[4] : "C:\\Program Files\\V3D\\vulkan-1.dll"); if (!vk) { LOG("no loader\n"); return 1; }
     PFN_vkGetInstanceProcAddr gipa = (PFN_vkGetInstanceProcAddr)GetProcAddress(vk, "vkGetInstanceProcAddr");
     WNDCLASSA wc = { 0 }; wc.lpfnWndProc = WP; wc.hInstance = GetModuleHandle(NULL); wc.lpszClassName = "vkswap"; wc.hCursor = LoadCursor(NULL, IDC_ARROW); RegisterClassA(&wc);
-    HWND hw = CreateWindowA("vkswap", "vkswap - V3D GPU swapchain present", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 100, 100, 640, 480, NULL, NULL, wc.hInstance, NULL);
+    RECT rc = { 0, 0, cw, ch }; AdjustWindowRect(&rc, WS_OVERLAPPEDWINDOW, FALSE);
+    HWND hw = CreateWindowA("vkswap", "vkswap - V3D GPU swapchain present", WS_OVERLAPPEDWINDOW | WS_VISIBLE, 100, 100, rc.right - rc.left, rc.bottom - rc.top, NULL, NULL, wc.hInstance, NULL);
     ShowWindow(hw, SW_SHOW); SetForegroundWindow(hw);
     const char *ie[] = { "VK_KHR_surface", "VK_KHR_win32_surface" };
     VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "vkswap", 1, "none", 1, VK_API_VERSION_1_1 };
