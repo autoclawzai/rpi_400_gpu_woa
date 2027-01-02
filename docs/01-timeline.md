@@ -50,3 +50,9 @@
 ## Cleanup + verification (2027-01-02, driver 2.5.14.0)
 - Removed experiments (per-job overflow pre-arm, QTS bit override, low-VA scratch mapping, success-path register snapshot). Kept: QTS at 0x15c, L2T flush range, write-combined BOs, 128 KB BO VA granularity, failure-only CLE/PTB snapshot.
 - Verified on the Pi: regress 7/7 PASS, hangtest PASS (timeout 563 ms, recovery, 3 hangs then good), boleak 10/10, guard confirmed, Ethernet Up; swapchain 1280x720 41 fps, 1920x1080 23 fps.
+
+## Phase 5 M5 — cached BOs + explicit cache maintenance (driver 2.5.15.0)
+- gdibench: GDI blit is only ~3.6 ms (720p) / ~7 ms (1080p), but present was 24/43 ms: the CPU was reading GPU memory through a write-combined mapping (~200 MB/s).
+- BOs are now MmCached; new IOCTL 0x818 BO_SYNC (KeFlushIoBuffers); the shim cleans all job BOs before CL/CSD/TFU and clean+invalidates after (V3D_NOSYNC=1 disables, for debugging).
+- Result on Pi 400: regress 7/7 PASS; swapchain 720p 41 -> 63 fps (present 15.5 ms), 900p 30 -> 44 fps, 1080p 23 -> 32 fps (present 30.6 ms).
+- Remaining present cost: Mesa's sw-WSI CPU copy + GDI blit; next step is a direct-scanout / async present path.
