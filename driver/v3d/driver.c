@@ -439,8 +439,6 @@ static BOOLEAN AllocMemory(PV3D_CTX c)
     RtlZeroMemory(c->pt, c->ptBytes); RtlZeroMemory(c->scratch, PAGE_SIZE); RtlFillMemory(c->data, DATA_BYTES, 0xA5);
     dpa = MmGetPhysicalAddress(c->data).QuadPart;
     for (i = 0; i < DATA_BYTES / PAGE_SIZE; i++) c->pt[(GPU_VA_DATA / PAGE_SIZE) + i] = PTE_WRITEABLE | PTE_VALID | (ULONG)((dpa >> 12) + i);
-    { ULONG sp = (ULONG)(MmGetPhysicalAddress(c->scratch).QuadPart >> 12);      /* experiment: unmapped low VA -> writable scratch page */
-      for (i = 0; i < VA_FIRST_PAGE; i++) if (!c->pt[i]) c->pt[i] = PTE_WRITEABLE | PTE_VALID | sp; }
     KeMemoryBarrier();
     Log(c, L"pt=%luKB@0x%llx data@0x%llx; ", c->ptBytes / 1024, MmGetPhysicalAddress(c->pt).QuadPart, dpa);
     return TRUE;
@@ -785,9 +783,8 @@ static NTSTATUS ClRun(PV3D_CTX c, CL_IN *in, CL_OUT *o)
     o->ooms = 0;
 
     if (haveBin) {
-        if (!ClOvfAdd(c, ovf, &nOvf)) { st = STATUS_INSUFFICIENT_RESOURCES; goto cleanup; }   /* pre-arm overflow memory */
         if (in->qma) { WR(c->core, CLE_CT0QMA, in->qma); WR(c->core, CLE_CT0QMS, in->qms); }
-        if (in->qts) WR(c->core, CLE_CT0QTS, (in->qts & 0xfff) ? in->qts : (CLE_QTS_ENABLE | in->qts));   /* low bits set by caller = experiment override */
+        if (in->qts) WR(c->core, CLE_CT0QTS, CLE_QTS_ENABLE | in->qts);
         WR(c->core, CLE_CT0QBA, in->bclStart);
         WR(c->core, CLE_CT0QEA, in->bclEnd);
         r = ClWait(c, INT_FLDONE, ms, ovf, &nOvf, &o->ooms);
@@ -803,8 +800,6 @@ static NTSTATUS ClRun(PV3D_CTX c, CL_IN *in, CL_OUT *o)
     o->usec = (ULONG)((t1.QuadPart - t0.QuadPart) * 1000000 / f.QuadPart);
     o->coreSts = RD(c->core, CTL_INT_STS); o->hubSts = RD(c->hub, HUB_INT_STS);
     o->ct0cs = RD(c->core, CLE_CT0CS); o->ct1cs = RD(c->core, CLE_CT1CS);
-    for (i = 0; i < 48; i++) o->snap[i] = RD(c->core, 0x100 + 4 * i);
-    for (i = 0; i < 8; i++) o->snap[48 + i] = RD(c->core, 0x300 + 4 * i);
     o->vioId = RD(c->hub, MMU_VIO_ID); o->vioAddr = RD(c->hub, MMU_VIO_ADDR); o->mmuCtl = RD(c->hub, MMU_CTL);
     WR(c->hub, HUB_INT_CLR, HUB_IRQS);
     WR(c->core, CTL_INT_CLR, 0xffffffff);
