@@ -103,7 +103,7 @@ typedef struct _MBX3 { ULONG TotalBuffer, RequestResponse, TagID, ResponseLength
 #define CLE_CT1QEA 0x16c
 #define CLE_CT0QMA 0x170
 #define CLE_CT0QMS 0x174
-#define CLE_CT0QTS 0x180
+#define CLE_CT0QTS 0x15c
 #define CLE_QTS_ENABLE (1UL << 1)
 #define PTB_BPOA 0x308
 #define PTB_BPOS 0x30c
