@@ -38,6 +38,9 @@ static void *g_bomap[MAXBO];
 #define MAXSY 1024
 static volatile uint64_t g_sy[MAXSY];
 static volatile LONG g_syused[MAXSY];
+static struct { DWORD tid; char op; uint32_t h; LONG seq; uint64_t val; } g_ring[1024];
+static volatile LONG g_ringi;
+#define RING(o, hh, sq, vv) do { LONG ri_ = InterlockedIncrement(&g_ringi) & 1023; g_ring[ri_].tid = GetCurrentThreadId(); g_ring[ri_].op = (o); g_ring[ri_].h = (hh); g_ring[ri_].seq = (sq); g_ring[ri_].val = (vv); } while (0)
 static volatile LONG g_syseq[MAXSY];     /* bumped on every signal */
 static volatile LONG g_sycons[MAXSY];    /* seq+1 at the moment a submit consumed (waited on) the syncobj; 0 = none */
 static volatile LONG g_inited;
@@ -103,7 +106,7 @@ static uint32_t sy_new(int signaled)
     for (i = 1; i < MAXSY; i++) if (InterlockedCompareExchange(&g_syused[i], 1, 0) == 0) { g_sy[i] = signaled ? 1 : 0; return i; }
     return 0;
 }
-static void sy_signal(uint32_t h, uint64_t pt) { if (h && h < MAXSY) { InterlockedIncrement(&g_syseq[h]); if (pt > g_sy[h] || pt == 0) g_sy[h] = pt ? pt : (g_sy[h] ? g_sy[h] : 1); } }
+static void sy_signal(uint32_t h, uint64_t pt) { if (h && h < MAXSY) { InterlockedIncrement(&g_syseq[h]); RING('S', h, g_syseq[h], pt); if (pt > g_sy[h] || pt == 0) g_sy[h] = pt ? pt : (g_sy[h] ? g_sy[h] : 1); } }
 static int64_t now_ns(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec; }
 static int sy_wait(const uint32_t *h, const uint64_t *pts, uint32_t n, int64_t abs_timeout_ns, unsigned flags, uint32_t *first)
 {
@@ -114,7 +117,8 @@ static int sy_wait(const uint32_t *h, const uint64_t *pts, uint32_t n, int64_t a
             if (h[i] && h[i] < MAXSY && g_sy[h[i]] >= need) { ok++; if (any < 0) any = (int)i; }
         }
         if ((flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL) ? ok == n : ok > 0) { if (first) *first = any < 0 ? 0 : (uint32_t)any; return 0; }
-        if (now_ns() >= abs_timeout_ns) { shim_log("sy_wait TIMEOUT n=%u flags=0x%x h0=%u val0=%llu need0=%llu\n", n, flags, n ? h[0] : 0, n && h[0] < MAXSY ? (unsigned long long)g_sy[h[0]] : 0ULL, pts ? (unsigned long long)pts[0] : 1ULL); errno = ETIME; return -1; }
+        if (now_ns() >= abs_timeout_ns) { { int q; LONG e = g_ringi; shim_log("sy_wait ring (oldest first):\n"); for (q = 1; q <= 100; q++) { LONG ii = (e - 100 + q) & 1023; if (g_ring[ii].op) shim_log("   tid=%lu %c h=%u seq=%ld val=%llu\n", g_ring[ii].tid, g_ring[ii].op, g_ring[ii].h, g_ring[ii].seq, (unsigned long long)g_ring[ii].val); } }
+            shim_log("sy_wait TIMEOUT n=%u flags=0x%x h0=%u val0=%llu need0=%llu\n", n, flags, n ? h[0] : 0, n && h[0] < MAXSY ? (unsigned long long)g_sy[h[0]] : 0ULL, pts ? (unsigned long long)pts[0] : 1ULL); errno = ETIME; return -1; }
         Sleep(1);
     }
 }
@@ -127,7 +131,7 @@ static void ms_pre(uint64_t ext_ptr)
         if (e->id == DRM_V3D_EXT_ID_MULTI_SYNC) {
             struct drm_v3d_multi_sync *m = (struct drm_v3d_multi_sync *)e; uint32_t i;
             struct drm_v3d_sem *in = (struct drm_v3d_sem *)(uintptr_t)m->in_syncs;
-            for (i = 0; i < m->in_sync_count; i++) { uint32_t h = in[i].handle; uint64_t pt = in[i].point; if (sy_wait(&h, &pt, 1, now_ns() + 10000000000LL, 0, NULL) == 0 && h && h < MAXSY) g_sycons[h] = g_syseq[h] + 1; }
+            for (i = 0; i < m->in_sync_count; i++) { uint32_t h = in[i].handle; uint64_t pt = in[i].point; if (sy_wait(&h, &pt, 1, now_ns() + 10000000000LL, 0, NULL) == 0 && h && h < MAXSY) { g_sycons[h] = g_syseq[h] + 1; RING('C', h, g_syseq[h], 0); } }
         }
         ext_ptr = e->next;
     }
@@ -399,7 +403,7 @@ static int drmIoctl_impl(int fd, unsigned long req, void *arg)
     }
     if (req == DRM_IOCTL_SYNCOBJ_CREATE) { struct drm_syncobj_create *a = arg; a->handle = sy_new((a->flags & DRM_SYNCOBJ_CREATE_SIGNALED) != 0); if (!a->handle) { errno = ENOMEM; return -1; } return 0; }
     if (req == DRM_IOCTL_SYNCOBJ_DESTROY) { struct drm_syncobj_destroy *a = arg; if (a->handle && a->handle < MAXSY) { g_sy[a->handle] = 0; g_syused[a->handle] = 0; } return 0; }
-    if (req == DRM_IOCTL_SYNCOBJ_RESET) { struct drm_syncobj_array *a = arg; uint32_t *h = (uint32_t *)(uintptr_t)a->handles, i; for (i = 0; i < a->count_handles; i++) { if (h[i] < MAXSY) { LONG cn = g_sycons[h[i]]; g_sycons[h[i]] = 0; if (cn && g_syseq[h[i]] + 1 != cn) { if (getenv("V3D_SYNCLOG")) shim_log("   RESET skipped (newer signal) h=%u\n", h[i]); continue; } g_sy[h[i]] = 0; } if (getenv("V3D_SYNCLOG")) shim_log("   RESET h=%u\n", h[i]); } return 0; }
+    if (req == DRM_IOCTL_SYNCOBJ_RESET) { struct drm_syncobj_array *a = arg; uint32_t *h = (uint32_t *)(uintptr_t)a->handles, i; for (i = 0; i < a->count_handles; i++) { if (h[i] < MAXSY) { LONG cn = g_sycons[h[i]]; g_sycons[h[i]] = 0; RING('R', h[i], g_syseq[h[i]], cn); if (cn && g_syseq[h[i]] + 1 != cn) { if (getenv("V3D_SYNCLOG")) shim_log("   RESET skipped (newer signal) h=%u\n", h[i]); continue; } g_sy[h[i]] = 0; } if (getenv("V3D_SYNCLOG")) shim_log("   RESET h=%u\n", h[i]); } return 0; }
     if (req == DRM_IOCTL_SYNCOBJ_SIGNAL) { struct drm_syncobj_array *a = arg; uint32_t *h = (uint32_t *)(uintptr_t)a->handles, i; for (i = 0; i < a->count_handles; i++) { sy_signal(h[i], 1); if (getenv("V3D_SYNCLOG")) shim_log("   SIGNAL h=%u\n", h[i]); } return 0; }
     if (req == DRM_IOCTL_SYNCOBJ_TIMELINE_SIGNAL) { struct drm_syncobj_timeline_array *a = arg; uint32_t *h = (uint32_t *)(uintptr_t)a->handles, i; uint64_t *pt = (uint64_t *)(uintptr_t)a->points; for (i = 0; i < a->count_handles; i++) sy_signal(h[i], pt[i]); return 0; }
     if (req == DRM_IOCTL_SYNCOBJ_WAIT) { struct drm_syncobj_wait *a = arg; return sy_wait((uint32_t *)(uintptr_t)a->handles, NULL, a->count_handles, a->timeout_nsec, a->flags, &a->first_signaled); }
