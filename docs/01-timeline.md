@@ -46,3 +46,7 @@
 - Shim: a syncobj signal arriving after a submit consumed the semaphore used to be wiped by Mesa's post-submit RESET (lost signal -> 10 s stall on frame 2); RESET now skips if a newer signal arrived, and submit in-sync waits are capped at 20 ms (jobs run synchronously). An in-memory syncobj event ring is dumped on a wait timeout for diagnosis.
 - Visible on the Pi monitor (real VK_KHR_win32_surface swapchain, loader path): **1280x720 39.6 fps, 1600x900 30.0 fps, 1920x1080 21.9 fps**, GPU submit 0.2-0.4 ms per frame; remaining cost is the CPU->DIB copy + StretchBlt (present 25-45 ms).
 - regress 7/7 PASS on 2.5.13.0. Next: cleanup of experiment code, async present/zero-copy ideas, Phase 6 (GL/D3D layers).
+
+## Cleanup + verification (2027-01-02, driver 2.5.14.0)
+- Removed experiments (per-job overflow pre-arm, QTS bit override, low-VA scratch mapping, success-path register snapshot). Kept: QTS at 0x15c, L2T flush range, write-combined BOs, 128 KB BO VA granularity, failure-only CLE/PTB snapshot.
+- Verified on the Pi: regress 7/7 PASS, hangtest PASS (timeout 563 ms, recovery, 3 hangs then good), boleak 10/10, guard confirmed, Ethernet Up; swapchain 1280x720 41 fps, 1920x1080 23 fps.
