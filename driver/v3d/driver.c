@@ -136,6 +136,8 @@ typedef struct _MBX3 { ULONG TotalBuffer, RequestResponse, TagID, ResponseLength
 #define CTL_SLCACTL 0x24
 #define CTL_L2TCACTL 0x30
 #define L2TCACTL_TMUWCF (1UL << 8)
+#define CTL_L2TFLSTA 0x34
+#define CTL_L2TFLEND 0x38
 #define L2TCACTL_L2TFLS 1UL
 #define L2TCACTL_FLM_CLEAN (2UL << 1)
 #define TFU_CS 0x400
@@ -693,6 +695,7 @@ static NTSTATUS TfuRun(PV3D_CTX c, TFU_IN *in, TFU_OUT *o)
 }
 
 
+static VOID L2tRange(PV3D_CTX c) { WR(c->core, CTL_L2TFLSTA, 0); WR(c->core, CTL_L2TFLEND, 0xffffffffUL); }   /* like Linux v3d_init_core: flush the whole L2T */
 static VOID L2tWait(PV3D_CTX c) { ULONG i; for (i = 0; i < 10000 && (RD(c->core, CTL_L2TCACTL) & (L2TCACTL_L2TFLS | L2TCACTL_TMUWCF)); i++) KeStallExecutionProcessor(10); }
 
 /* polled compute dispatch; cfg[] is the same layout as drm_v3d_submit_csd.cfg */
@@ -702,6 +705,7 @@ static NTSTATUS CsdRun(PV3D_CTX c, CSD_IN *in, CSD_OUT *o)
     if (!c->up) return STATUS_DEVICE_NOT_READY;
     if (!(in->cfg[0] >> 16) || !(in->cfg[1] >> 16) || !(in->cfg[2] >> 16)) return STATUS_INVALID_PARAMETER;
     ms = in->timeoutMs ? in->timeoutMs : 500; if (ms > 5000) ms = 5000;
+    L2tRange(c);
     /* invalidate caches (outside in): L2T flush, then slice caches */
     WR(c->core, CTL_L2TCACTL, L2TCACTL_L2TFLS); L2tWait(c);
     WR(c->core, CTL_SLCACTL, 0x0f0f0f0fUL);
@@ -771,6 +775,7 @@ static NTSTATUS ClRun(PV3D_CTX c, CL_IN *in, CL_OUT *o)
         (haveRen && (in->rclStart < (ULONG)(VA_FIRST_PAGE * PAGE_SIZE) || in->rclEnd <= in->rclStart || (ULONG64)in->rclEnd > limit))) return STATUS_INVALID_PARAMETER;
     ms = in->timeoutMs ? in->timeoutMs : 1000; if (ms > 10000) ms = 10000;
 
+    L2tRange(c);
     WR(c->core, CTL_L2TCACTL, L2TCACTL_L2TFLS); L2tWait(c);
     WR(c->core, CTL_SLCACTL, 0x0f0f0f0fUL);
     WR(c->core, CTL_INT_CLR, INT_FLDONE | INT_FRDONE | INT_OUTOMEM | INT_GMPV);
@@ -781,16 +786,6 @@ static NTSTATUS ClRun(PV3D_CTX c, CL_IN *in, CL_OUT *o)
 
     if (haveBin) {
         if (!ClOvfAdd(c, ovf, &nOvf)) { st = STATUS_INSUFFICIENT_RESOURCES; goto cleanup; }   /* pre-arm overflow memory */
-        if (in->qma) {      /* EXPERIMENT: pre-terminate every 128-byte initial tile list block with RETURN_FROM_SUB_LIST (0x12) */
-            for (i = 0; i < MAXBO; i++) {
-                V3D_BO *b = &c->bo[i]; ULONG64 lo = (ULONG64)b->va * PAGE_SIZE;
-                if (b->used && in->qma >= lo && in->qma < lo + (ULONG64)b->pages * PAGE_SIZE) {
-                    PUCHAR k = (PUCHAR)MmGetSystemAddressForMdlSafe(b->mdl, NormalPagePriority | MdlMappingNoExecute);
-                    if (k) { ULONG off = (ULONG)(in->qma - lo), n = in->qms, q; for (q = 0; q + 128 <= n && off + q < b->pages * PAGE_SIZE; q += 128) k[off + q] = 0x12; KeMemoryBarrier(); }
-                    break;
-                }
-            }
-        }
         if (in->qma) { WR(c->core, CLE_CT0QMA, in->qma); WR(c->core, CLE_CT0QMS, in->qms); }
         if (in->qts) WR(c->core, CLE_CT0QTS, (in->qts & 0xfff) ? in->qts : (CLE_QTS_ENABLE | in->qts));   /* low bits set by caller = experiment override */
         WR(c->core, CLE_CT0QBA, in->bclStart);
