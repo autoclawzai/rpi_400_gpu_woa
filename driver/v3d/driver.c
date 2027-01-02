@@ -816,6 +816,8 @@ fail:
     for (i = 0; i < 8; i++) o->snap[48 + i] = RD(c->core, 0x300 + 4 * i);  /* PTB */
     Log(c, L"CL fail stage=%lu reason=%lu core=%08lx hub=%08lx ct0cs=%08lx ct1cs=%08lx ooms=%lu; ", rc, r, o->coreSts, o->hubSts, o->ct0cs, o->ct1cs, o->ooms);
     st = (r == 1) ? STATUS_IO_TIMEOUT : (r == 2) ? STATUS_INSUFFICIENT_RESOURCES : STATUS_ACCESS_VIOLATION;
+    WR(c->core, CTL_L2TCACTL, L2TCACTL_TMUWCF); L2tWait(c);                 /* push whatever the binner wrote so post-mortem reads see it */
+    WR(c->core, CTL_L2TCACTL, L2TCACTL_L2TFLS | L2TCACTL_FLM_CLEAN); L2tWait(c);
     DoReset(c);                                        /* hung or faulted: bring the GPU back to a clean state */
 cleanup:
     for (i = 0; i < nOvf; i++) BoFreeOne(c, ovf[i] - 1, TRUE);

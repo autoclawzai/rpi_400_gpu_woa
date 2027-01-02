@@ -359,7 +359,10 @@ static int drmIoctl_impl(int fd, unsigned long req, void *arg)
                 uint32_t hh = hl[k], o4; uint8_t *pp; static char lb[8192]; int ln;
                 if (hh >= MAXBO || !g_bo[hh].va || (g_bo[hh].va != a->qma && g_bo[hh].va != a->qts)) continue;
                 pp = bo_ptr(fd, hh); if (!pp) continue;
-                ln = sprintf(lb, "  %s head (va 0x%x):", g_bo[hh].va == a->qma ? "QMA" : "QTS", g_bo[hh].va);
+                { uint32_t base4 = 0; if (g_bo[hh].va == a->qma && out[11] >= a->qma && out[11] - a->qma < g_bo[hh].size) { base4 = (out[11] - a->qma) & ~0xfu; base4 = base4 > 0x80 ? base4 - 0x80 : 0; }
+                ln = sprintf(lb, "  %s dump from +0x%x (va 0x%x):", g_bo[hh].va == a->qma ? "QMA" : "QTS", base4, g_bo[hh].va);
+                for (o4 = 0; o4 < 512; o4++) ln += sprintf(lb + ln, "%s%02x", o4 % 16 ? " " : "\n   ", pp[base4 + o4]); }
+                shim_log("%s\n", lb); continue;
                 for (o4 = 0; o4 < 512; o4++) ln += sprintf(lb + ln, "%s%02x", o4 % 16 ? " " : "\n   ", pp[o4]);
                 shim_log("%s\n", lb);
             }
