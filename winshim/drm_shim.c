@@ -363,7 +363,9 @@ static int drmIoctl_impl(int fd, unsigned long req, void *arg)
                 { uint32_t base4 = 0; if (g_bo[hh].va == a->qma && out[11] >= a->qma && out[11] - a->qma < g_bo[hh].size) { base4 = (out[11] - a->qma) & ~0xfu; base4 = base4 > 0x80 ? base4 - 0x80 : 0; }
                 ln = sprintf(lb, "  %s dump from +0x%x (va 0x%x):", g_bo[hh].va == a->qma ? "QMA" : "QTS", base4, g_bo[hh].va);
                 for (o4 = 0; o4 < 512; o4++) ln += sprintf(lb + ln, "%s%02x", o4 % 16 ? " " : "\n   ", pp[base4 + o4]); }
-                shim_log("%s\n", lb); continue;
+                shim_log("%s\n", lb);
+                if (g_bo[hh].va == a->qma) { uint32_t t, ln2 = 0; static char tb[2048]; ln2 = sprintf(tb, "  TILEBLK first byte/len (128B blocks):"); for (t = 0; t < 80 && (t + 1) * 128 <= g_bo[hh].size; t++) { uint32_t z = 0, e; for (e = 128; e > 0 && pp[t * 128 + e - 1] == 0; e--); z = e; ln2 += sprintf(tb + ln2, "%s%02u:%02x/%u", t % 8 ? " " : "\n   ", t, pp[t * 128], z); } shim_log("%s\n", tb); }
+                continue;
                 for (o4 = 0; o4 < 512; o4++) ln += sprintf(lb + ln, "%s%02x", o4 % 16 ? " " : "\n   ", pp[o4]);
                 shim_log("%s\n", lb);
             }
