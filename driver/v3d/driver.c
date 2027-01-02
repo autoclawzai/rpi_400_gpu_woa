@@ -182,7 +182,7 @@ typedef struct _REG_IN { ULONG space, offset; } REG_IN;      /* space 0 = hub, 1
 typedef struct _REG_OUT { ULONG status, value; } REG_OUT;
 typedef struct _TFU_RAW_IN { ULONG icfg, iia, iis, ica, iua, ioa, ios, coef[4], timeoutMs; } TFU_RAW_IN;
 typedef struct _CL_IN { ULONG bclStart, bclEnd, rclStart, rclEnd, qma, qms, qts, timeoutMs; } CL_IN;
-typedef struct _CL_OUT { ULONG status, hubSts, coreSts, usec, ooms, ct0cs, ct1cs, vioId, vioAddr, mmuCtl, ct0ca, ct1ca; } CL_OUT;
+typedef struct _CL_OUT { ULONG status, hubSts, coreSts, usec, ooms, ct0cs, ct1cs, vioId, vioAddr, mmuCtl, ct0ca, ct1ca; ULONG snap[56]; } CL_OUT;
 typedef struct _TFU_OUT { ULONG status, cvtct0, cvtct1, hubSts, usec; } TFU_OUT;
 #pragma pack(pop)
 #define MAXIRQ 4
@@ -812,6 +812,8 @@ fail:
     o->ct0cs = RD(c->core, CLE_CT0CS); o->ct1cs = RD(c->core, CLE_CT1CS);
     o->vioId = RD(c->hub, MMU_VIO_ID); o->vioAddr = RD(c->hub, MMU_VIO_ADDR); o->mmuCtl = RD(c->hub, MMU_CTL);
     o->ct0ca = RD(c->core, CLE_CT0CA); o->ct1ca = RD(c->core, CLE_CT1CA);
+    for (i = 0; i < 48; i++) o->snap[i] = RD(c->core, 0x100 + 4 * i);      /* CLE register snapshot for post-mortem */
+    for (i = 0; i < 8; i++) o->snap[48 + i] = RD(c->core, 0x300 + 4 * i);  /* PTB */
     Log(c, L"CL fail stage=%lu reason=%lu core=%08lx hub=%08lx ct0cs=%08lx ct1cs=%08lx ooms=%lu; ", rc, r, o->coreSts, o->hubSts, o->ct0cs, o->ct1cs, o->ooms);
     st = (r == 1) ? STATUS_IO_TIMEOUT : (r == 2) ? STATUS_INSUFFICIENT_RESOURCES : STATUS_ACCESS_VIOLATION;
     DoReset(c);                                        /* hung or faulted: bring the GPU back to a clean state */

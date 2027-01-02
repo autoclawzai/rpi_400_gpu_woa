@@ -307,7 +307,7 @@ static int drmIoctl_impl(int fd, unsigned long req, void *arg)
         return 0;
     }
     if (req == DRM_IOCTL_V3D_SUBMIT_CL) {
-        struct drm_v3d_submit_cl *a = arg; uint32_t in[8], out[12] = { 0 };
+        struct drm_v3d_submit_cl *a = arg; uint32_t in[8], out[12 + 56] = { 0 };
         ms_pre(a->extensions);
         in[0] = a->bcl_start; in[1] = a->bcl_end; in[2] = a->rcl_start; in[3] = a->rcl_end;
         in[4] = a->qma; in[5] = a->qms; in[6] = a->qts; in[7] = 3000;
@@ -340,6 +340,8 @@ static int drmIoctl_impl(int fd, unsigned long req, void *arg)
         if (out[1] & 0x38) shim_log("  CL mmu flags: hub=0x%x vio_id=0x%x vio_addr=0x%x mmu_ctl=0x%x\n", out[1], out[7], out[8], out[9]);
         if (out[0]) {
             uint32_t k, bi; const uint32_t *hl = (const uint32_t *)(uintptr_t)a->bo_handles;
+            { uint32_t q; static char sb[4096]; int ln = sprintf(sb, "  SNAP CLE 0x100..0x1bc:"); for (q = 0; q < 48; q++) ln += sprintf(sb + ln, "%s%08x", q % 8 ? " " : "\n   ", out[12 + q]);
+              ln += sprintf(sb + ln, "\n  SNAP PTB 0x300..0x31c:\n   "); for (q = 0; q < 8; q++) ln += sprintf(sb + ln, "%08x ", out[12 + 48 + q]); shim_log("%s\n", sb); }
             shim_log("  CL fault: vio_id=0x%x vio_addr=0x%x mmu_ctl=0x%x ct0ca=0x%x ct1ca=0x%x\n", out[7], out[8], out[9], out[10], out[11]);
             shim_log("  CL qma=%x qms=%x qts=%x flags=%x bo_handle_count=%u\n", a->qma, a->qms, a->qts, a->flags, a->bo_handle_count);
             for (k = 0; k < a->bo_handle_count && k < 64; k++) shim_log("  CL bo[%u] handle=%u va=0x%x size=0x%x\n", k, hl[k], g_bo[hl[k] < MAXBO ? hl[k] : 0].va, g_bo[hl[k] < MAXBO ? hl[k] : 0].size);
