@@ -626,7 +626,7 @@ static NTSTATUS BoCreate(PV3D_CTX c, WDFFILEOBJECT fo, ULONG size, BO_CREATE_OUT
     for (h = 0; h < MAXBO && c->bo[h].used; h++);
     if (h == MAXBO) return STATUS_INSUFFICIENT_RESOURCES;
     hi.QuadPart = 0x3c000000;
-    mdl = MmAllocatePagesForMdlEx(lo, hi, skip, (SIZE_T)pages * PAGE_SIZE, MmNonCached, MM_ALLOCATE_FULLY_REQUIRED);
+    mdl = MmAllocatePagesForMdlEx(lo, hi, skip, (SIZE_T)pages * PAGE_SIZE, MmWriteCombined, MM_ALLOCATE_FULLY_REQUIRED);
     if (!mdl) return STATUS_INSUFFICIENT_RESOURCES;
     va = VaAlloc(c, pages);
     if (!va) { MmFreePagesFromMdl(mdl); ExFreePool(mdl); return STATUS_INSUFFICIENT_RESOURCES; }
@@ -644,7 +644,7 @@ static NTSTATUS BoMap(PV3D_CTX c, ULONG handle, ULONG64 *uva)
     if (!handle || handle > MAXBO || !c->bo[handle - 1].used) return STATUS_INVALID_HANDLE;
     b = &c->bo[handle - 1];
     if (b->uva) { if (b->owner != PsGetCurrentProcess()) return STATUS_DEVICE_BUSY; *uva = (ULONG64)b->uva; return STATUS_SUCCESS; }
-    __try { m = MmMapLockedPagesSpecifyCache(b->mdl, UserMode, MmNonCached, NULL, FALSE, NormalPagePriority | MdlMappingNoExecute); }
+    __try { m = MmMapLockedPagesSpecifyCache(b->mdl, UserMode, MmWriteCombined, NULL, FALSE, NormalPagePriority | MdlMappingNoExecute); }
     __except (EXCEPTION_EXECUTE_HANDLER) { m = NULL; }
     if (!m) return STATUS_INSUFFICIENT_RESOURCES;
     b->uva = m; b->owner = PsGetCurrentProcess(); *uva = (ULONG64)m;
