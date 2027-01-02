@@ -131,7 +131,7 @@ static void ms_pre(uint64_t ext_ptr)
         if (e->id == DRM_V3D_EXT_ID_MULTI_SYNC) {
             struct drm_v3d_multi_sync *m = (struct drm_v3d_multi_sync *)e; uint32_t i;
             struct drm_v3d_sem *in = (struct drm_v3d_sem *)(uintptr_t)m->in_syncs;
-            for (i = 0; i < m->in_sync_count; i++) { uint32_t h = in[i].handle; uint64_t pt = in[i].point; if (sy_wait(&h, &pt, 1, now_ns() + 10000000000LL, 0, NULL) == 0 && h && h < MAXSY) { g_sycons[h] = g_syseq[h] + 1; RING('C', h, g_syseq[h], 0); } }
+            for (i = 0; i < m->in_sync_count; i++) { uint32_t h = in[i].handle; uint64_t pt = in[i].point; if (sy_wait(&h, &pt, 1, now_ns() + 20000000LL, 0, NULL) == 0 && h && h < MAXSY) { g_sycons[h] = g_syseq[h] + 1; RING('C', h, g_syseq[h], 0); } }
         }
         ext_ptr = e->next;
     }
