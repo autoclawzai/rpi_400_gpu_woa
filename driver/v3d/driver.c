@@ -888,10 +888,12 @@ static BOOLEAN HandleBin(PV3D_CTX c, WDFREQUEST Request, ULONG Code)
         i = in; o = out; { CSD_IN cp = *i; RtlZeroMemory(o, sizeof *o); o->status = CsdRun(c, &cp, o); }
         WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, sizeof *o); return TRUE; }
     case IOCTL_V3D_CL: {
-        CL_OUT *o; CL_IN *i;
-        if (!NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof *i, &in, &il)) || !NT_SUCCESS(WdfRequestRetrieveOutputBuffer(Request, sizeof *o, &out, &ol))) break;
-        i = in; o = out; { CL_IN cp = *i; RtlZeroMemory(o, sizeof *o); o->status = ClRun(c, &cp, o); }
-        WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, sizeof *o); return TRUE; }
+        CL_IN *i; static CL_OUT tmp;                        /* serialized by the ioctl lock; legacy callers pass only the first 12 dwords */
+        if (!NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof *i, &in, &il)) || !NT_SUCCESS(WdfRequestRetrieveOutputBuffer(Request, FIELD_OFFSET(CL_OUT, snap), &out, &ol))) break;
+        i = in; { CL_IN cp = *i; RtlZeroMemory(&tmp, sizeof tmp); tmp.status = ClRun(c, &cp, &tmp); }
+        if (ol > sizeof tmp) ol = sizeof tmp;
+        RtlCopyMemory(out, &tmp, ol);
+        WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, ol); return TRUE; }
     case IOCTL_V3D_READREG: {
         REG_OUT *o; REG_IN *i;
         if (!NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof *i, &in, &il)) || !NT_SUCCESS(WdfRequestRetrieveOutputBuffer(Request, sizeof *o, &out, &ol))) break;
