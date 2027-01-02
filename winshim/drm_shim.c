@@ -315,6 +315,7 @@ static int drmIoctl_impl(int fd, unsigned long req, void *arg)
         if (kio(fd, K_CL, in, sizeof in, out, sizeof out)) return -1;
         shim_log("SUBMIT_CL status=0x%x bcl=%x-%x rcl=%x-%x core=0x%x hub=0x%x ct0cs=0x%x ct1cs=0x%x ooms=%u usec=%u\n",
                  out[0], a->bcl_start, a->bcl_end, a->rcl_start, a->rcl_end, out[2], out[1], out[5], out[6], out[4], out[3]);
+        if (getenv("V3D_DUMPALL") && a->qma) { uint32_t q; char sb[256]; int ln = sprintf(sb, "  ok PTB BPCA/BPCS/BPOA/BPOS:"); for (q = 0; q < 4; q++) ln += sprintf(sb + ln, " %08x", out[12 + 48 + q]); shim_log("%s\n", sb); }
         if (getenv("V3D_DUMPALL") && a->qma) {
             uint32_t k6; const uint32_t *hl6 = (const uint32_t *)(uintptr_t)a->bo_handles;
             for (k6 = 0; k6 < a->bo_handle_count && k6 < 64; k6++) {

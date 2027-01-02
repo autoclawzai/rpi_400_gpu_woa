@@ -808,6 +808,8 @@ static NTSTATUS ClRun(PV3D_CTX c, CL_IN *in, CL_OUT *o)
     o->usec = (ULONG)((t1.QuadPart - t0.QuadPart) * 1000000 / f.QuadPart);
     o->coreSts = RD(c->core, CTL_INT_STS); o->hubSts = RD(c->hub, HUB_INT_STS);
     o->ct0cs = RD(c->core, CLE_CT0CS); o->ct1cs = RD(c->core, CLE_CT1CS);
+    for (i = 0; i < 48; i++) o->snap[i] = RD(c->core, 0x100 + 4 * i);
+    for (i = 0; i < 8; i++) o->snap[48 + i] = RD(c->core, 0x300 + 4 * i);
     o->vioId = RD(c->hub, MMU_VIO_ID); o->vioAddr = RD(c->hub, MMU_VIO_ADDR); o->mmuCtl = RD(c->hub, MMU_CTL);
     WR(c->hub, HUB_INT_CLR, HUB_IRQS);
     WR(c->core, CTL_INT_CLR, 0xffffffff);
