@@ -40,3 +40,9 @@
 - **Root cause: `CLE_CT0QTS` was defined as 0x180; the real register is 0x15c** (Linux v3d_regs.h: `V3D_CLE_CT0QTS 0x0015c`, `ENABLE = BIT(1)`). The tile-state (spill) base was therefore never programmed, so the binner lost the per-tile state of every tile beyond the 64 it keeps on chip: tile-list blocks stayed empty/unterminated and the renderer stalled. All earlier experiments (VA alignment, overflow pre-arm, QTS bit sweeps, low-VA scratch, L2T range) were red herrings for this bug (L2TFLSTA/END range setting is still correct to keep).
 - Result: vkwin 640x448 **PASS 61.9 fps**; regress 7/7 PASS; loader swapchain PASS at 1280x720 (13.7 fps) and 1600x900 (2.2 fps). GPU time per frame is ~3-15 ms; the limit is now the CPU copy in Mesa's sw win32 present path reading uncached BO memory.
 - Method that found it: CL failure snapshot of CLE/PTB registers + per-128B-block tile list summary (blocks 0..63 written, 64..69 never touched) pointed at tile-state spill, then the Linux header gave the correct register offset.
+
+## Phase 5 M4 - 1080p swapchain presents (2027-01-02, driver 2.5.13.0 + shim)
+- BOs are now write-combined (2.5.13.0) instead of uncached: the CPU copy in Mesa's sw win32 present is ~10x faster.
+- Shim: a syncobj signal arriving after a submit consumed the semaphore used to be wiped by Mesa's post-submit RESET (lost signal -> 10 s stall on frame 2); RESET now skips if a newer signal arrived, and submit in-sync waits are capped at 20 ms (jobs run synchronously). An in-memory syncobj event ring is dumped on a wait timeout for diagnosis.
+- Visible on the Pi monitor (real VK_KHR_win32_surface swapchain, loader path): **1280x720 39.6 fps, 1600x900 30.0 fps, 1920x1080 21.9 fps**, GPU submit 0.2-0.4 ms per frame; remaining cost is the CPU->DIB copy + StretchBlt (present 25-45 ms).
+- regress 7/7 PASS on 2.5.13.0. Next: cleanup of experiment code, async present/zero-copy ideas, Phase 6 (GL/D3D layers).
