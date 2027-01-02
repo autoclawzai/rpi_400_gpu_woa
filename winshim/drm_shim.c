@@ -29,6 +29,7 @@ static void shim_log(const char *fmt, ...);
 #define K_CSD       KCODE(0x814)
 #define K_READREG   KCODE(0x815)
 #define K_CL        KCODE(0x817)
+#define K_BO_SYNC   KCODE(0x818)
 #define K_INIT      KCODE(0x800)
 #define K_STATUS    KCODE(0x804)
 
@@ -152,6 +153,21 @@ static void ms_post(uint64_t ext_ptr, uint32_t out_sync)
 
 
 /* ---------- CPU queue emulation (DRM_IOCTL_V3D_SUBMIT_CPU): timestamp queries, indirect CSD ---------- */
+/* V3D is not cache coherent; BOs are cached CPU memory -> bracket every job with explicit cache maintenance (dir 0 clean, 1 invalidate, 2 both) */
+static void bo_sync_list(int fd, const uint32_t *hl, uint32_t n, uint32_t dir)
+{
+    uint32_t k, j; static int off = -1;
+    if (off < 0) off = getenv("V3D_NOSYNC") ? 1 : 0;
+    if (off || !hl) return;
+    for (k = 0; k < n && k < 64; k++) {
+        uint32_t in[2], out = 0;
+        if (!hl[k] || hl[k] >= MAXBO || !g_bo[hl[k]].va) continue;
+        for (j = 0; j < k; j++) if (hl[j] == hl[k]) break;
+        if (j < k) continue;
+        in[0] = hl[k]; in[1] = dir;
+        kio(fd, K_BO_SYNC, in, sizeof in, &out, sizeof out);
+    }
+}
 static uint8_t *bo_ptr(int fd, uint32_t h)
 {
     uint32_t in = h; uint64_t out[2] = { 0 };
@@ -223,7 +239,9 @@ static int submit_cpu(int fd, struct drm_v3d_submit_cpu *a)
             nb = (uint32_t)((total + 15) / 16);
             in[4] = nb - 1;
             in[7] = 2000;
+            bo_sync_list(fd, bh, a->bo_handle_count, 0);
             if (kio(fd, K_CSD, in, sizeof in, out, sizeof out)) { rc = -1; break; }
+            bo_sync_list(fd, bh, a->bo_handle_count, 2);
             shim_log("CPU indirect_csd status=%u usec=%u\n", out[0], out[4]);
             if (out[0]) { errno = EIO; rc = -1; }
             break; }
@@ -295,7 +313,9 @@ static int drmIoctl_impl(int fd, unsigned long req, void *arg)
         ms_pre(a->extensions);
         for (i = 0; i < 7; i++) in[i] = a->cfg[i];
         in[7] = 2000;
+        bo_sync_list(fd, (const uint32_t *)(uintptr_t)a->bo_handles, a->bo_handle_count, 0);
         if (kio(fd, K_CSD, in, sizeof in, out, sizeof out)) return -1;
+        bo_sync_list(fd, (const uint32_t *)(uintptr_t)a->bo_handles, a->bo_handle_count, 2);
         shim_log("SUBMIT_CSD status=%u csd=%u/%u coreSts=0x%x usec=%u\n", out[0], out[1], out[2], out[3], out[4]);
         if (out[0]) { errno = EIO; return -1; }
         ms_post(a->extensions, a->out_sync);
@@ -306,7 +326,9 @@ static int drmIoctl_impl(int fd, unsigned long req, void *arg)
         ms_pre(a->extensions);
         in[0] = a->icfg; in[1] = a->iia; in[2] = a->iis; in[3] = a->ica; in[4] = a->iua; in[5] = a->ioa; in[6] = a->ios;
         in[7] = a->coef[0]; in[8] = a->coef[1]; in[9] = a->coef[2]; in[10] = a->coef[3]; in[11] = 1000;
+        bo_sync_list(fd, a->bo_handles, 4, 0);
         if (kio(fd, K_TFU_RAW, in, sizeof in, out, sizeof out)) return -1;
+        bo_sync_list(fd, a->bo_handles, 4, 2);
         shim_log("SUBMIT_TFU status=0x%x icfg=%x iia=%x iis=%x ica=%x iua=%x ioa=%x ios=%x usec=%u\n", out[0], in[0], in[1], in[2], in[3], in[4], in[5], in[6], out[4]);
         if (out[0]) { errno = EIO; return -1; }
         ms_post(a->extensions, a->out_sync);
@@ -318,7 +340,9 @@ static int drmIoctl_impl(int fd, unsigned long req, void *arg)
         in[0] = a->bcl_start; in[1] = a->bcl_end; in[2] = a->rcl_start; in[3] = a->rcl_end;
         in[4] = a->qma; in[5] = a->qms; in[6] = a->qts; in[7] = 3000;
         { const char *e; if ((e = getenv("V3D_QTSX"))) in[6] |= (uint32_t)strtoul(e, NULL, 16) & 0xfff; if (getenv("V3D_NOQTS")) in[6] = 0; if ((e = getenv("V3D_QMS"))) in[5] = (uint32_t)strtoul(e, NULL, 16); }
+        bo_sync_list(fd, (const uint32_t *)(uintptr_t)a->bo_handles, a->bo_handle_count, 0);
         if (kio(fd, K_CL, in, sizeof in, out, sizeof out)) return -1;
+        bo_sync_list(fd, (const uint32_t *)(uintptr_t)a->bo_handles, a->bo_handle_count, 2);
         shim_log("SUBMIT_CL status=0x%x bcl=%x-%x rcl=%x-%x core=0x%x hub=0x%x ct0cs=0x%x ct1cs=0x%x ooms=%u usec=%u\n",
                  out[0], a->bcl_start, a->bcl_end, a->rcl_start, a->rcl_end, out[2], out[1], out[5], out[6], out[4], out[3]);
         if (getenv("V3D_DUMPALL") && a->qma) { uint32_t q; char sb[256]; int ln = sprintf(sb, "  ok PTB BPCA/BPCS/BPOA/BPOS:"); for (q = 0; q < 4; q++) ln += sprintf(sb + ln, " %08x", out[12 + 48 + q]); shim_log("%s\n", sb); }

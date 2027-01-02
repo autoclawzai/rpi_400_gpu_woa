@@ -33,6 +33,7 @@
 #define IOCTL_V3D_READREG   CTL_CODE(V3D_DEV, 0x815, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_V3D_TFU_RAW   CTL_CODE(V3D_DEV, 0x816, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_V3D_CL       CTL_CODE(V3D_DEV, 0x817, METHOD_BUFFERED, FILE_ANY_ACCESS)
+#define IOCTL_V3D_BO_SYNC  CTL_CODE(V3D_DEV, 0x818, METHOD_BUFFERED, FILE_ANY_ACCESS)
 #define IOCTL_V3D_FAULT    CTL_CODE(V3D_DEV, 0x805, METHOD_BUFFERED, FILE_ANY_ACCESS)
 
 /* ---------- RPIQ mailbox ---------- */
@@ -177,6 +178,7 @@ typedef struct _BO_CREATE_IN { ULONG size; } BO_CREATE_IN;
 typedef struct _BO_CREATE_OUT { ULONG status, handle, gpuVa, size; } BO_CREATE_OUT;
 typedef struct _BO_MAP_OUT { ULONG status; ULONG64 userVa; } BO_MAP_OUT;
 typedef struct _BO_H_IN { ULONG handle; } BO_H_IN;
+typedef struct _BO_SYNC_IN { ULONG handle; ULONG dir; } BO_SYNC_IN;   /* dir: 0 = clean (CPU->GPU), 1 = invalidate (GPU->CPU), 2 = both */
 typedef struct _TFU_IN { ULONG srcVa, dstVa, width, height, timeoutMs; } TFU_IN;
 typedef struct _CSD_IN { ULONG cfg[7]; ULONG timeoutMs; } CSD_IN;
 typedef struct _CSD_OUT { ULONG status, csdStatus0, csdStatus1, coreSts, usec; } CSD_OUT;
@@ -624,7 +626,7 @@ static NTSTATUS BoCreate(PV3D_CTX c, WDFFILEOBJECT fo, ULONG size, BO_CREATE_OUT
     for (h = 0; h < MAXBO && c->bo[h].used; h++);
     if (h == MAXBO) return STATUS_INSUFFICIENT_RESOURCES;
     hi.QuadPart = 0x3c000000;
-    mdl = MmAllocatePagesForMdlEx(lo, hi, skip, (SIZE_T)pages * PAGE_SIZE, MmWriteCombined, MM_ALLOCATE_FULLY_REQUIRED);
+    mdl = MmAllocatePagesForMdlEx(lo, hi, skip, (SIZE_T)pages * PAGE_SIZE, MmCached, MM_ALLOCATE_FULLY_REQUIRED);
     if (!mdl) return STATUS_INSUFFICIENT_RESOURCES;
     va = VaAlloc(c, pages);
     if (!va) { MmFreePagesFromMdl(mdl); ExFreePool(mdl); return STATUS_INSUFFICIENT_RESOURCES; }
@@ -642,10 +644,19 @@ static NTSTATUS BoMap(PV3D_CTX c, ULONG handle, ULONG64 *uva)
     if (!handle || handle > MAXBO || !c->bo[handle - 1].used) return STATUS_INVALID_HANDLE;
     b = &c->bo[handle - 1];
     if (b->uva) { if (b->owner != PsGetCurrentProcess()) return STATUS_DEVICE_BUSY; *uva = (ULONG64)b->uva; return STATUS_SUCCESS; }
-    __try { m = MmMapLockedPagesSpecifyCache(b->mdl, UserMode, MmWriteCombined, NULL, FALSE, NormalPagePriority | MdlMappingNoExecute); }
+    __try { m = MmMapLockedPagesSpecifyCache(b->mdl, UserMode, MmCached, NULL, FALSE, NormalPagePriority | MdlMappingNoExecute); }
     __except (EXCEPTION_EXECUTE_HANDLER) { m = NULL; }
     if (!m) return STATUS_INSUFFICIENT_RESOURCES;
     b->uva = m; b->owner = PsGetCurrentProcess(); *uva = (ULONG64)m;
+    return STATUS_SUCCESS;
+}
+static NTSTATUS BoSync(PV3D_CTX c, ULONG handle, ULONG dir)
+{
+    V3D_BO *b;
+    if (!handle || handle > MAXBO || !c->bo[handle - 1].used) return STATUS_INVALID_HANDLE;
+    b = &c->bo[handle - 1];
+    /* V3D on BCM2711 is not cache coherent: BOs are ordinary cached memory, explicit maintenance keeps CPU and GPU views in sync */
+    KeFlushIoBuffers(b->mdl, (BOOLEAN)(dir != 0), TRUE);
     return STATUS_SUCCESS;
 }
 static NTSTATUS BoFreeOne(PV3D_CTX c, ULONG idx, BOOLEAN force)
@@ -880,6 +891,11 @@ static BOOLEAN HandleBin(PV3D_CTX c, WDFREQUEST Request, ULONG Code)
         if (!NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof *i, &in, &il)) || !NT_SUCCESS(WdfRequestRetrieveOutputBuffer(Request, sizeof *o, &out, &ol))) break;
         i = in; o = out;
         *o = (!i->handle || i->handle > MAXBO) ? (ULONG)STATUS_INVALID_HANDLE : (ULONG)BoFreeOne(c, i->handle - 1, FALSE);
+        WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, sizeof(ULONG)); return TRUE; }
+    case IOCTL_V3D_BO_SYNC: {
+        ULONG *o; BO_SYNC_IN *i;
+        if (!NT_SUCCESS(WdfRequestRetrieveInputBuffer(Request, sizeof *i, &in, &il)) || !NT_SUCCESS(WdfRequestRetrieveOutputBuffer(Request, sizeof *o, &out, &ol))) break;
+        i = in; o = out; *o = (ULONG)BoSync(c, i->handle, i->dir);
         WdfRequestCompleteWithInformation(Request, STATUS_SUCCESS, sizeof(ULONG)); return TRUE; }
     case IOCTL_V3D_TFU: {
         TFU_OUT *o; TFU_IN *i;
