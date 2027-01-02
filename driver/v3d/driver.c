@@ -781,6 +781,16 @@ static NTSTATUS ClRun(PV3D_CTX c, CL_IN *in, CL_OUT *o)
 
     if (haveBin) {
         if (!ClOvfAdd(c, ovf, &nOvf)) { st = STATUS_INSUFFICIENT_RESOURCES; goto cleanup; }   /* pre-arm overflow memory */
+        if (in->qma) {      /* EXPERIMENT: pre-terminate every 128-byte initial tile list block with RETURN_FROM_SUB_LIST (0x12) */
+            for (i = 0; i < MAXBO; i++) {
+                V3D_BO *b = &c->bo[i]; ULONG64 lo = (ULONG64)b->va * PAGE_SIZE;
+                if (b->used && in->qma >= lo && in->qma < lo + (ULONG64)b->pages * PAGE_SIZE) {
+                    PUCHAR k = (PUCHAR)MmGetSystemAddressForMdlSafe(b->mdl, NormalPagePriority | MdlMappingNoExecute);
+                    if (k) { ULONG off = (ULONG)(in->qma - lo), n = in->qms, q; for (q = 0; q + 128 <= n && off + q < b->pages * PAGE_SIZE; q += 128) k[off + q] = 0x12; KeMemoryBarrier(); }
+                    break;
+                }
+            }
+        }
         if (in->qma) { WR(c->core, CLE_CT0QMA, in->qma); WR(c->core, CLE_CT0QMS, in->qms); }
         if (in->qts) WR(c->core, CLE_CT0QTS, (in->qts & 3) ? in->qts : (CLE_QTS_ENABLE | in->qts));   /* low bits set by caller = experiment override */
         WR(c->core, CLE_CT0QBA, in->bclStart);
