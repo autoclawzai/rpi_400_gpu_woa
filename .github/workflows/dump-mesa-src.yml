@@ -16,9 +16,11 @@ jobs:
           echo "REF $ref"
           git clone -q --depth 1 --branch $ref $url mesa
           v=mesa/src/broadcom/vulkan
-          echo '=== tile_alloc'
-          grep -n 'tile_alloc\|tile_state' $v/*.c | head -40
-          a=$(grep -n 'tile_alloc_size' $v/v3dv_cmd_buffer.c | head -1 | cut -d: -f1)
-          echo "line $a"; sed -n "$((a-25)),$((a+45))p" $v/v3dv_cmd_buffer.c
-          echo '=== kernel uapi qts'
-          grep -n 'qts\|qma\|qms' -B1 mesa/include/drm-uapi/v3d_drm.h
+          echo '=== rcl tile list base'
+          sed -n '740,800p' $v/v3dvx_cmd_buffer.c
+          echo '=== tile_alloc_sizes'
+          grep -rn 'v3d_tile_alloc_sizes' mesa/src/broadcom --include=*.h | head -3
+          f=$(grep -rln '^v3d_tile_alloc_sizes\|v3d_tile_alloc_sizes(' mesa/src/broadcom/common | head -1); echo $f
+          a=$(grep -n 'v3d_tile_alloc_sizes' $f | head -1 | cut -d: -f1); sed -n "$((a-3)),$((a+40))p" $f
+          echo '=== tile binning cfg'
+          sed -n '40,115p' $v/v3dvx_cmd_buffer.c
